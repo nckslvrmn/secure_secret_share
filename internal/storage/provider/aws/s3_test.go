@@ -3,15 +3,14 @@ package aws
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
-	"github.com/nckslvrmn/whisper/internal/config"
-	storagetypes "github.com/nckslvrmn/whisper/internal/storage/types"
-	"github.com/nckslvrmn/whisper/pkg/utils"
+	"github.com/nckslvrmn/whisper/internal/storage"
 )
 
 type fakeS3 struct {
@@ -77,9 +76,8 @@ func (f *fakeS3) ListObjectsV2(context.Context, *s3.ListObjectsV2Input, ...func(
 
 func newTestS3Store(t *testing.T) (*S3Store, *fakeS3) {
 	t.Helper()
-	config.S3Bucket = "test-bucket"
 	fake := newFakeS3()
-	return &S3Store{client: fake}, fake
+	return &S3Store{client: fake, bucket: "test-bucket"}, fake
 }
 
 func readAll(t *testing.T, store *S3Store, id string) ([]byte, error) {
@@ -132,7 +130,7 @@ func TestS3_Get_LegacyBase64Object(t *testing.T) {
 	store, fake := newTestS3Store(t)
 
 	want := bytes.Repeat([]byte{0x01, 0x02, 0xFD}, 400)
-	fake.objects["legacyfile123456.enc"] = []byte(utils.B64E(want))
+	fake.objects["legacyfile123456.enc"] = []byte(base64.URLEncoding.EncodeToString(want))
 
 	got, err := readAll(t, store, "legacyfile123456")
 	if err != nil {
@@ -146,7 +144,7 @@ func TestS3_Get_LegacyBase64Object(t *testing.T) {
 func TestS3_Get_NotFound(t *testing.T) {
 	store, _ := newTestS3Store(t)
 
-	if _, err := readAll(t, store, "missing123456789"); !errors.Is(err, storagetypes.ErrNotFound) {
+	if _, err := readAll(t, store, "missing123456789"); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
 }
@@ -156,7 +154,7 @@ func TestS3_Get_OtherErrorIsWrapped(t *testing.T) {
 	fake.failGet = errors.New("throttled")
 
 	_, err := readAll(t, store, "abcdefghijklmnop")
-	if err == nil || errors.Is(err, storagetypes.ErrNotFound) {
+	if err == nil || errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("err = %v, want a wrapped transport error", err)
 	}
 }

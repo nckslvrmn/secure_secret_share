@@ -7,11 +7,9 @@ import (
 	"strconv"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	dynamotypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-	"github.com/nckslvrmn/whisper/internal/config"
-	storagetypes "github.com/nckslvrmn/whisper/internal/storage/types"
+	"github.com/nckslvrmn/whisper/internal/storage"
 )
 
 type DynamoDBAPI interface {
@@ -26,12 +24,13 @@ type DynamoDBAPI interface {
 var errRaced = errors.New("view consumption raced")
 
 type DynamoStore struct {
+	table  string
 	client DynamoDBAPI
 }
 
-func NewDynamoStore() storagetypes.SecretStore {
-	cfg, _ := awsconfig.LoadDefaultConfig(context.Background(), awsconfig.WithRegion(config.AWSRegion))
+func NewDynamoStore(cfg aws.Config, table string) storage.SecretStore {
 	return &DynamoStore{
+		table:  table,
 		client: dynamodb.NewFromConfig(cfg),
 	}
 }
@@ -57,7 +56,7 @@ func (d *DynamoStore) StoreSecret(ctx context.Context, id string, payload []byte
 	}
 
 	_, err := d.client.PutItem(ctx, &dynamodb.PutItemInput{
-		TableName: aws.String(config.DynamoTable),
+		TableName: aws.String(d.table),
 		Item:      item,
 	})
 	if err != nil {
@@ -69,7 +68,7 @@ func (d *DynamoStore) StoreSecret(ctx context.Context, id string, payload []byte
 
 func (d *DynamoStore) GetSecret(ctx context.Context, id string) ([]byte, *int64, error) {
 	result, err := d.client.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: aws.String(config.DynamoTable),
+		TableName: aws.String(d.table),
 		Key:       d.key(id),
 	})
 	if err != nil {
@@ -77,7 +76,7 @@ func (d *DynamoStore) GetSecret(ctx context.Context, id string) ([]byte, *int64,
 	}
 
 	if result.Item == nil {
-		return nil, nil, storagetypes.ErrNotFound
+		return nil, nil, storage.ErrNotFound
 	}
 
 	stored, ok := result.Item["data"].(*dynamotypes.AttributeValueMemberS)
@@ -85,7 +84,7 @@ func (d *DynamoStore) GetSecret(ctx context.Context, id string) ([]byte, *int64,
 		return nil, nil, fmt.Errorf("data field not found")
 	}
 
-	payload, err := storagetypes.DecodeStoredPayload(stored.Value)
+	payload, err := storage.DecodeStoredPayload(stored.Value)
 	if err != nil {
 		return nil, nil, fmt.Errorf("invalid data encoding: %w", err)
 	}
@@ -103,7 +102,7 @@ func (d *DynamoStore) ConsumeView(ctx context.Context, id string) (int, error) {
 
 	remaining, err = d.consumeOnce(ctx, id)
 	if errors.Is(err, errRaced) {
-		return 0, storagetypes.ErrNotFound
+		return 0, storage.ErrNotFound
 	}
 	return remaining, err
 }
@@ -112,7 +111,7 @@ func (d *DynamoStore) consumeOnce(ctx context.Context, id string) (int, error) {
 	one := &dynamotypes.AttributeValueMemberN{Value: "1"}
 
 	_, err := d.client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
-		TableName:                 aws.String(config.DynamoTable),
+		TableName:                 aws.String(d.table),
 		Key:                       d.key(id),
 		ConditionExpression:       aws.String("view_count = :one"),
 		ExpressionAttributeValues: map[string]dynamotypes.AttributeValue{":one": one},
@@ -125,7 +124,7 @@ func (d *DynamoStore) consumeOnce(ctx context.Context, id string) (int, error) {
 	}
 
 	updated, err := d.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-		TableName:                 aws.String(config.DynamoTable),
+		TableName:                 aws.String(d.table),
 		Key:                       d.key(id),
 		UpdateExpression:          aws.String("SET view_count = view_count - :one"),
 		ConditionExpression:       aws.String("view_count > :one"),
@@ -147,7 +146,7 @@ func (d *DynamoStore) consumeOnce(ctx context.Context, id string) (int, error) {
 	}
 
 	result, err := d.client.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName:      aws.String(config.DynamoTable),
+		TableName:      aws.String(d.table),
 		Key:            d.key(id),
 		ConsistentRead: aws.Bool(true),
 	})
@@ -155,7 +154,7 @@ func (d *DynamoStore) consumeOnce(ctx context.Context, id string) (int, error) {
 		return 0, fmt.Errorf("failed to classify view count: %w", err)
 	}
 	if result.Item == nil {
-		return 0, storagetypes.ErrNotFound
+		return 0, storage.ErrNotFound
 	}
 
 	viewCount, present, err := viewCountAttr(result.Item)
@@ -163,14 +162,14 @@ func (d *DynamoStore) consumeOnce(ctx context.Context, id string) (int, error) {
 		return 0, err
 	}
 	if !present || viewCount == 0 {
-		return storagetypes.UnlimitedViews, nil
+		return storage.UnlimitedViews, nil
 	}
 	return 0, errRaced
 }
 
 func (d *DynamoStore) DeleteSecret(ctx context.Context, id string) error {
 	_, err := d.client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
-		TableName: aws.String(config.DynamoTable),
+		TableName: aws.String(d.table),
 		Key:       d.key(id),
 	})
 	if err != nil {

@@ -14,6 +14,7 @@ require (
 	github.com/labstack/echo/v5 v5.5.0
 	github.com/mattn/go-sqlite3 v1.14.55
 	golang.org/x/crypto v0.62.0
+	golang.org/x/term v0.49.0
 	google.golang.org/api v0.319.0
 	google.golang.org/grpc v1.86.0
 )
@@ -45,7 +46,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/sso v1.41.3 // indirect
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.46.3 // indirect
 	github.com/aws/aws-sdk-go-v2/service/sts v1.57.3 // indirect
-	github.com/aws/smithy-go v1.32.1 // indirect
+	github.com/aws/smithy-go v1.33.0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/cncf/xds/go v0.0.0-20261218164300-4d933fe32d2f // indirect
 	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261014170222-9c4befd3c419 // indirect

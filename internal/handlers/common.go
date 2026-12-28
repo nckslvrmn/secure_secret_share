@@ -1,22 +1,40 @@
 package handlers
 
 import (
+	"crypto/rand"
 	"errors"
 	"io"
+	"math/big"
 	"net/http"
 	"regexp"
 	"time"
 
 	echo "github.com/labstack/echo/v5"
 	"github.com/nckslvrmn/whisper/internal/config"
+	"github.com/nckslvrmn/whisper/internal/storage"
 )
 
-func MaxFileSize() int {
-	return config.MaxFileSizeMB * 1024 * 1024
+type Handler struct {
+	cfg    config.App
+	stores storage.Stores
 }
 
-func MaxTextSize() int {
-	return config.MaxTextSizeMB * 1024 * 1024
+func New(cfg config.App, stores storage.Stores) *Handler {
+	return &Handler{cfg: cfg, stores: stores}
+}
+
+func newSecretID() string {
+	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	limit := big.NewInt(int64(len(alphabet)))
+	var id [16]byte
+	for i := range id {
+		n, err := rand.Int(rand.Reader, limit)
+		if err != nil {
+			panic(err)
+		}
+		id[i] = alphabet[n.Int64()]
+	}
+	return string(id[:])
 }
 
 const maxTTLWindow = 30 * 24 * time.Hour
@@ -48,8 +66,8 @@ func validatePasswordHash(hash string) bool {
 
 // validateLimits runs before any storage write, so a rejected request never
 // reaches a backend.
-func validateLimits(viewCount *int, ttl *int64) error {
-	if !config.AdvancedFeatures && (ttl == nil || viewCount == nil) {
+func validateLimits(advanced bool, viewCount *int, ttl *int64) error {
+	if !advanced && (ttl == nil || viewCount == nil) {
 		return echo.NewHTTPError(http.StatusBadRequest, "advanced features are disabled")
 	}
 

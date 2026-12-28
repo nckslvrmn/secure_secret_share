@@ -1,5 +1,6 @@
 # Build artifacts
 whisper
+/whisper-client
 *.exe
 
 # WASM files (generated during build)

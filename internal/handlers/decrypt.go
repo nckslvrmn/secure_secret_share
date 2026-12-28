@@ -11,7 +11,6 @@ import (
 
 	echo "github.com/labstack/echo/v5"
 	"github.com/nckslvrmn/whisper/internal/storage"
-	"github.com/nckslvrmn/whisper/internal/storage/types"
 )
 
 const notFoundMessage = "Secret not found or already viewed"
@@ -44,7 +43,7 @@ type TextResponse struct {
 	IsFile        bool   `json:"isFile"`
 }
 
-func Decrypt(c *echo.Context) error {
+func (h *Handler) Decrypt(c *echo.Context) error {
 	ctx := c.Request().Context()
 
 	var req DecryptRequest
@@ -55,10 +54,10 @@ func Decrypt(c *echo.Context) error {
 		return err
 	}
 
-	secretStore := storage.GetSecretStore()
+	secretStore := h.stores.Secrets
 	encoded, ttl, err := secretStore.GetSecret(ctx, req.SecretId)
 	if err != nil {
-		if errors.Is(err, types.ErrNotFound) {
+		if errors.Is(err, storage.ErrNotFound) {
 			return echo.NewHTTPError(http.StatusNotFound, notFoundMessage)
 		}
 		c.Logger().Error("error reading secret", "error", err)
@@ -73,7 +72,7 @@ func Decrypt(c *echo.Context) error {
 
 	// Storage-layer cleanup is async and may lag, so expiry is enforced here too.
 	if ttl != nil && *ttl > 0 && time.Now().Unix() > *ttl {
-		purge(c, req.SecretId, payload.IsFile)
+		h.purge(c, req.SecretId, payload.IsFile)
 		return echo.NewHTTPError(http.StatusNotFound, notFoundMessage)
 	}
 
@@ -85,7 +84,7 @@ func Decrypt(c *echo.Context) error {
 	// failure cannot burn a view without delivering anything.
 	var file io.ReadCloser
 	if payload.IsFile {
-		file, err = storage.GetFileStore().GetEncryptedFile(ctx, req.SecretId)
+		file, err = h.stores.Files.GetEncryptedFile(ctx, req.SecretId)
 		if err != nil {
 			c.Logger().Error("error reading encrypted file", "error", err)
 			return echo.NewHTTPError(http.StatusInternalServerError, "error reading encrypted file")
@@ -95,7 +94,7 @@ func Decrypt(c *echo.Context) error {
 
 	remaining, err := secretStore.ConsumeView(ctx, req.SecretId)
 	if err != nil {
-		if errors.Is(err, types.ErrNotFound) {
+		if errors.Is(err, storage.ErrNotFound) {
 			return echo.NewHTTPError(http.StatusNotFound, notFoundMessage)
 		}
 		c.Logger().Error("error consuming view", "error", err)
@@ -121,23 +120,23 @@ func Decrypt(c *echo.Context) error {
 	// The view is spent either way, so a mid-stream client disconnect still
 	// deletes the file rather than leaving it orphaned.
 	if remaining == 0 {
-		deleteFile(c, req.SecretId)
+		h.deleteFile(c, req.SecretId)
 	}
 
 	return streamErr
 }
 
-func purge(c *echo.Context, secretId string, isFile bool) {
-	if err := storage.GetSecretStore().DeleteSecret(c.Request().Context(), secretId); err != nil {
+func (h *Handler) purge(c *echo.Context, secretId string, isFile bool) {
+	if err := h.stores.Secrets.DeleteSecret(c.Request().Context(), secretId); err != nil {
 		c.Logger().Error("error deleting expired secret", "error", err)
 	}
 	if isFile {
-		deleteFile(c, secretId)
+		h.deleteFile(c, secretId)
 	}
 }
 
-func deleteFile(c *echo.Context, secretId string) {
-	fileStore := storage.GetFileStore()
+func (h *Handler) deleteFile(c *echo.Context, secretId string) {
+	fileStore := h.stores.Files
 	if fileStore == nil {
 		return
 	}

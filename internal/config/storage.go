@@ -2,7 +2,7 @@ package config
 
 import "os"
 
-var (
+type Storage struct {
 	AWSRegion         string
 	DataDir           string
 	DynamoTable       string
@@ -12,27 +12,28 @@ var (
 	S3Bucket          string
 	UsesAWS           bool
 	UsesGCP           bool
-)
+}
 
-func LoadStorageConfig() error {
-	DynamoTable = os.Getenv("DYNAMO_TABLE")
-	S3Bucket = os.Getenv("S3_BUCKET")
-	UsesAWS = S3Bucket != "" && DynamoTable != ""
+func loadStorage() Storage {
+	var cfg Storage
+	cfg.DynamoTable = os.Getenv("DYNAMO_TABLE")
+	cfg.S3Bucket = os.Getenv("S3_BUCKET")
+	cfg.UsesAWS = cfg.S3Bucket != "" && cfg.DynamoTable != ""
 
-	FirestoreDatabase = os.Getenv("FIRESTORE_DATABASE")
-	GCPProjectID = os.Getenv("GCP_PROJECT_ID")
-	GCSBucket = os.Getenv("GCS_BUCKET")
-	UsesGCP = GCPProjectID != "" && FirestoreDatabase != "" && GCSBucket != ""
+	cfg.FirestoreDatabase = os.Getenv("FIRESTORE_DATABASE")
+	cfg.GCPProjectID = os.Getenv("GCP_PROJECT_ID")
+	cfg.GCSBucket = os.Getenv("GCS_BUCKET")
+	cfg.UsesGCP = cfg.GCPProjectID != "" && cfg.FirestoreDatabase != "" && cfg.GCSBucket != ""
 
-	AWSRegion = "us-east-1"
+	cfg.AWSRegion = "us-east-1"
 	if regionValue, regionExists := os.LookupEnv("AWS_REGION"); regionExists {
-		AWSRegion = regionValue
+		cfg.AWSRegion = regionValue
 	}
 
-	DataDir = "/data"
+	cfg.DataDir = "/data"
 	if dataDirValue, dataDirExists := os.LookupEnv("DATA_DIR"); dataDirExists {
-		DataDir = dataDirValue
+		cfg.DataDir = dataDirValue
 	}
 
-	return nil
+	return cfg
 }

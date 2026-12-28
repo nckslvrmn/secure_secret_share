@@ -15,19 +15,15 @@ import (
 	"github.com/nckslvrmn/whisper/internal/handlers"
 	"github.com/nckslvrmn/whisper/internal/storage"
 	"github.com/nckslvrmn/whisper/internal/storage/provider/local"
-	"github.com/nckslvrmn/whisper/internal/storage/types"
 	"github.com/nckslvrmn/whisper/pkg/client"
-	"github.com/nckslvrmn/whisper/pkg/utils"
 )
 
 // newServer runs the real handlers over local storage in a temp dir, so this
 // suite pins the wire protocol between the server and the Go SDK.
-func newServer(t *testing.T) *client.Client {
+func newServer(t *testing.T, advanced bool) (*client.Client, storage.Stores) {
 	t.Helper()
 
-	config.AdvancedFeatures = true
-	config.MaxFileSizeMB = 8
-	config.MaxTextSizeMB = 1
+	cfg := config.App{AdvancedFeatures: advanced, MaxFileSizeMB: 8, MaxTextSizeMB: 1}
 
 	dir := t.TempDir()
 	fileStore := local.NewLocalFileStore(dir)
@@ -35,15 +31,18 @@ func newServer(t *testing.T) *client.Client {
 	if err != nil {
 		t.Fatalf("sqlite store: %v", err)
 	}
-	t.Cleanup(func() { storage.Close() })
-
-	storage.SetFileStore(fileStore)
-	storage.SetSecretStore(secretStore)
+	stores := storage.Stores{Secrets: secretStore, Files: fileStore}
+	t.Cleanup(func() {
+		if err := stores.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	h := handlers.New(cfg, stores)
 
 	e := echo.New()
-	e.POST("/encrypt", handlers.EncryptString)
-	e.POST("/encrypt_file", handlers.EncryptFile)
-	e.POST("/decrypt", handlers.Decrypt)
+	e.POST("/encrypt", h.EncryptString)
+	e.POST("/encrypt_file", h.EncryptFile)
+	e.POST("/decrypt", h.Decrypt)
 
 	srv := httptest.NewServer(e)
 	t.Cleanup(srv.Close)
@@ -52,11 +51,11 @@ func newServer(t *testing.T) *client.Client {
 	if err != nil {
 		t.Fatalf("client.New: %v", err)
 	}
-	return c
+	return c, stores
 }
 
 func TestE2E_TextRoundTrip(t *testing.T) {
-	c := newServer(t)
+	c, _ := newServer(t, true)
 	ctx := context.Background()
 
 	stored, err := c.StoreText(ctx, "the eagle has landed", &client.StoreOptions{
@@ -80,7 +79,7 @@ func TestE2E_TextRoundTrip(t *testing.T) {
 }
 
 func TestE2E_FileRoundTrip(t *testing.T) {
-	c := newServer(t)
+	c, _ := newServer(t, true)
 	ctx := context.Background()
 
 	data := bytes.Repeat([]byte{0x00, 0xFF, 0x42, 0x7F}, 64*1024)
@@ -108,7 +107,7 @@ func TestE2E_FileRoundTrip(t *testing.T) {
 }
 
 func TestE2E_ViewExhaustion(t *testing.T) {
-	c := newServer(t)
+	c, _ := newServer(t, true)
 	ctx := context.Background()
 
 	stored, err := c.StoreText(ctx, "one shot", &client.StoreOptions{
@@ -128,7 +127,7 @@ func TestE2E_ViewExhaustion(t *testing.T) {
 }
 
 func TestE2E_FileViewExhaustionDeletesFile(t *testing.T) {
-	c := newServer(t)
+	c, stores := newServer(t, true)
 	ctx := context.Background()
 
 	stored, err := c.StoreFile(ctx, "note.txt", "text/plain", []byte("pretend this is a file"), &client.StoreOptions{
@@ -146,7 +145,7 @@ func TestE2E_FileViewExhaustionDeletesFile(t *testing.T) {
 	_, err = c.Retrieve(ctx, stored.SecretID, stored.DisplayPassphrase)
 	assertAPIStatus(t, err, http.StatusNotFound)
 
-	if _, err := storage.GetFileStore().GetEncryptedFile(ctx, stored.SecretID); !errors.Is(err, types.ErrNotFound) {
+	if _, err := stores.Files.GetEncryptedFile(ctx, stored.SecretID); !errors.Is(err, storage.ErrNotFound) {
 		t.Errorf("encrypted file should be gone, got err = %v", err)
 	}
 }
@@ -154,7 +153,7 @@ func TestE2E_FileViewExhaustionDeletesFile(t *testing.T) {
 // The server rejects a TTL in the past, so the expired record is seeded
 // straight into storage with the SDK's own crypto.
 func TestE2E_TTLExpiry(t *testing.T) {
-	c := newServer(t)
+	c, stores := newServer(t, true)
 	ctx := context.Background()
 
 	payload, passphrase, err := client.EncryptText("already expired", nil, nil)
@@ -173,22 +172,22 @@ func TestE2E_TTLExpiry(t *testing.T) {
 		t.Fatalf("marshal record: %v", err)
 	}
 
-	secretId := utils.RandString(16, true)
+	secretId := "expired123456789"
 	expired := time.Now().Add(-time.Hour).Unix()
-	if err := storage.GetSecretStore().StoreSecret(ctx, secretId, record, &expired, nil); err != nil {
+	if err := stores.Secrets.StoreSecret(ctx, secretId, record, &expired, nil); err != nil {
 		t.Fatalf("StoreSecret: %v", err)
 	}
 
 	_, err = c.Retrieve(ctx, secretId, passphrase)
 	assertAPIStatus(t, err, http.StatusNotFound)
 
-	if _, _, err := storage.GetSecretStore().GetSecret(ctx, secretId); !errors.Is(err, types.ErrNotFound) {
+	if _, _, err := stores.Secrets.GetSecret(ctx, secretId); !errors.Is(err, storage.ErrNotFound) {
 		t.Errorf("expired secret should be deleted, got err = %v", err)
 	}
 }
 
 func TestE2E_WrongPassphrase(t *testing.T) {
-	c := newServer(t)
+	c, _ := newServer(t, true)
 	ctx := context.Background()
 
 	stored, err := c.StoreText(ctx, "secret", &client.StoreOptions{
@@ -218,9 +217,7 @@ func TestE2E_WrongPassphrase(t *testing.T) {
 }
 
 func TestE2E_AdvancedFeaturesDisabled(t *testing.T) {
-	c := newServer(t)
-	config.AdvancedFeatures = false
-	defer func() { config.AdvancedFeatures = true }()
+	c, _ := newServer(t, false)
 
 	_, err := c.StoreText(context.Background(), "no limits given", nil)
 	assertAPIStatus(t, err, http.StatusBadRequest)
@@ -237,5 +234,26 @@ func assertAPIStatus(t *testing.T, err error, want int) {
 	}
 	if apiErr.StatusCode != want {
 		t.Errorf("status = %d, want %d: %s", apiErr.StatusCode, want, apiErr.Message)
+	}
+}
+
+func TestE2E_ServerIsolation(t *testing.T) {
+	advanced, _ := newServer(t, true)
+	standard, _ := newServer(t, false)
+	ctx := t.Context()
+	stored, err := advanced.StoreText(ctx, "private", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = standard.StoreText(ctx, "missing limits", nil)
+	assertAPIStatus(t, err, http.StatusBadRequest)
+	_, err = standard.Retrieve(ctx, stored.SecretID, stored.DisplayPassphrase)
+	assertAPIStatus(t, err, http.StatusNotFound)
+	got, err := advanced.Retrieve(ctx, stored.SecretID, stored.DisplayPassphrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Text != "private" {
+		t.Fatal("unexpected secret")
 	}
 }

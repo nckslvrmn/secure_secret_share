@@ -1,7 +1,7 @@
 FROM ghcr.io/rust-lang/rust:1.99-alpine3.24 AS wasm-builder
 RUN apk add --no-cache brotli binaryen && \
     rustup target add wasm32-unknown-unknown && \
-    cargo install wasm-bindgen-cli --version 0.2.128 --locked
+    cargo install wasm-bindgen-cli --version 0.2.131 --locked
 WORKDIR /src/wasm
 COPY wasm/Cargo.toml wasm/Cargo.lock ./
 COPY wasm/src ./src
@@ -35,7 +35,7 @@ RUN CGO_ENABLED=1 go build -mod=readonly \
         -tags "osusergo,netgo,sqlite_omit_load_extension" \
         -trimpath \
         -ldflags='-s -w -linkmode external -extldflags "-static"' \
-        -o whisper ./cmd/server/main.go
+        -o whisper ./cmd/server
 
 FROM scratch
 ARG VERSION=dev

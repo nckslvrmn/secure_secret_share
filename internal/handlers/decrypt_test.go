@@ -55,13 +55,13 @@ func ptrInt64(n int64) *int64 { return &n }
 // --- text secrets ---
 
 func TestDecrypt_Success(t *testing.T) {
-	ss, _ := setupMockStores()
+	h, ss, _ := setupMockStores()
 
 	const id = "abcdefghijklmnop"
 	seedSecret(t, ss, id, textPayload(validHash), nil, nil)
 
 	c, rec := newEchoContext(decryptBody(id, validHash))
-	if err := Decrypt(c); err != nil {
+	if err := h.Decrypt(c); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if rec.Code != http.StatusOK {
@@ -78,28 +78,28 @@ func TestDecrypt_Success(t *testing.T) {
 }
 
 func TestDecrypt_SecretDeletedAfterSingleView(t *testing.T) {
-	ss, _ := setupMockStores()
+	h, ss, _ := setupMockStores()
 
 	const id = "abcdefghijklmno1"
 	seedSecret(t, ss, id, textPayload(validHash), nil, ptrInt(1))
 
 	c, _ := newEchoContext(decryptBody(id, validHash))
-	if err := Decrypt(c); err != nil {
+	if err := h.Decrypt(c); err != nil {
 		t.Fatalf("first decrypt: %v", err)
 	}
 
 	c2, _ := newEchoContext(decryptBody(id, validHash))
-	assertHTTPError(t, Decrypt(c2), http.StatusNotFound)
+	assertHTTPError(t, h.Decrypt(c2), http.StatusNotFound)
 }
 
 func TestDecrypt_ViewCountDecremented(t *testing.T) {
-	ss, _ := setupMockStores()
+	h, ss, _ := setupMockStores()
 
 	const id = "abcdefghijklmno2"
 	seedSecret(t, ss, id, textPayload(validHash), nil, ptrInt(3))
 
 	c, _ := newEchoContext(decryptBody(id, validHash))
-	if err := Decrypt(c); err != nil {
+	if err := h.Decrypt(c); err != nil {
 		t.Fatalf("first decrypt: %v", err)
 	}
 
@@ -115,14 +115,14 @@ func TestDecrypt_ViewCountDecremented(t *testing.T) {
 }
 
 func TestDecrypt_UnlimitedViews_SecretPersists(t *testing.T) {
-	ss, _ := setupMockStores()
+	h, ss, _ := setupMockStores()
 
 	const id = "abcdefghijklmno3"
 	seedSecret(t, ss, id, textPayload(validHash), nil, nil)
 
 	for i := 0; i < 3; i++ {
 		c, _ := newEchoContext(decryptBody(id, validHash))
-		if err := Decrypt(c); err != nil {
+		if err := h.Decrypt(c); err != nil {
 			t.Fatalf("decrypt %d: %v", i, err)
 		}
 	}
@@ -133,7 +133,7 @@ func TestDecrypt_UnlimitedViews_SecretPersists(t *testing.T) {
 }
 
 func TestDecrypt_ConcurrentLastView_OneWinner(t *testing.T) {
-	ss, _ := setupMockStores()
+	h, ss, _ := setupMockStores()
 
 	const id = "abcdefghijklmno4"
 	seedSecret(t, ss, id, textPayload(validHash), nil, ptrInt(1))
@@ -149,7 +149,7 @@ func TestDecrypt_ConcurrentLastView_OneWinner(t *testing.T) {
 			defer wg.Done()
 			c, rec := newEchoContext(decryptBody(id, validHash))
 			<-start
-			err := Decrypt(c)
+			err := h.Decrypt(c)
 
 			mu.Lock()
 			defer mu.Unlock()
@@ -174,14 +174,14 @@ func TestDecrypt_ConcurrentLastView_OneWinner(t *testing.T) {
 // --- TTL enforcement ---
 
 func TestDecrypt_ExpiredTTL_DeletesAnd404s(t *testing.T) {
-	ss, fs := setupMockStores()
+	h, ss, fs := setupMockStores()
 
 	const id = "abcdefghijklmno5"
 	seedSecret(t, ss, id, filePayload(validHash), ptrInt64(time.Now().Add(-time.Hour).Unix()), nil)
 	fs.put(id, []byte("filedata"))
 
 	c, _ := newEchoContext(decryptBody(id, validHash))
-	assertHTTPError(t, Decrypt(c), http.StatusNotFound)
+	assertHTTPError(t, h.Decrypt(c), http.StatusNotFound)
 
 	if ss.has(id) {
 		t.Error("expired secret should be deleted from the store")
@@ -192,13 +192,13 @@ func TestDecrypt_ExpiredTTL_DeletesAnd404s(t *testing.T) {
 }
 
 func TestDecrypt_ValidTTL_Succeeds(t *testing.T) {
-	ss, _ := setupMockStores()
+	h, ss, _ := setupMockStores()
 
 	const id = "abcdefghijklmno6"
 	seedSecret(t, ss, id, textPayload(validHash), ptrInt64(time.Now().Add(time.Hour).Unix()), nil)
 
 	c, rec := newEchoContext(decryptBody(id, validHash))
-	if err := Decrypt(c); err != nil {
+	if err := h.Decrypt(c); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if rec.Code != http.StatusOK {
@@ -219,9 +219,9 @@ func TestDecrypt_MalformedRequests_400BeforeStorage(t *testing.T) {
 
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
-			ss, fs := setupMockStores()
+			h, ss, fs := setupMockStores()
 			c, _ := newEchoContext(body)
-			assertHTTPError(t, Decrypt(c), http.StatusBadRequest)
+			assertHTTPError(t, h.Decrypt(c), http.StatusBadRequest)
 
 			ss.mu.Lock()
 			defer ss.mu.Unlock()
@@ -235,21 +235,21 @@ func TestDecrypt_MalformedRequests_400BeforeStorage(t *testing.T) {
 }
 
 func TestDecrypt_SecretNotFound(t *testing.T) {
-	setupMockStores()
+	h, _, _ := setupMockStores()
 
 	c, _ := newEchoContext(decryptBody("abcdefghijklmnop", validHash))
-	assertHTTPError(t, Decrypt(c), http.StatusNotFound)
+	assertHTTPError(t, h.Decrypt(c), http.StatusNotFound)
 }
 
 func TestDecrypt_WrongPasswordHash_404AndViewIntact(t *testing.T) {
-	ss, _ := setupMockStores()
+	h, ss, _ := setupMockStores()
 
 	const id = "abcdefghijklmno7"
 	seedSecret(t, ss, id, textPayload(validHash), nil, ptrInt(1))
 
 	wrongHash := "0000000000000000000000000000000000000000000000000000000000000000"
 	c, _ := newEchoContext(decryptBody(id, wrongHash))
-	assertHTTPError(t, Decrypt(c), http.StatusNotFound)
+	assertHTTPError(t, h.Decrypt(c), http.StatusNotFound)
 
 	if ss.called("consume") {
 		t.Error("a wrong passphrase must not consume a view")
@@ -260,24 +260,24 @@ func TestDecrypt_WrongPasswordHash_404AndViewIntact(t *testing.T) {
 }
 
 func TestDecrypt_StoreReadFailure_Returns500(t *testing.T) {
-	ss, _ := setupMockStores()
+	h, ss, _ := setupMockStores()
 	ss.failOp = "get"
 
 	c, _ := newEchoContext(decryptBody("abcdefghijklmno8", validHash))
-	assertHTTPError(t, Decrypt(c), http.StatusInternalServerError)
+	assertHTTPError(t, h.Decrypt(c), http.StatusInternalServerError)
 }
 
 // --- file secrets ---
 
 func TestDecrypt_FileSecret_StreamsBinary(t *testing.T) {
-	ss, fs := setupMockStores()
+	h, ss, fs := setupMockStores()
 
 	const id = "abcdefghijklmnoa"
 	seedSecret(t, ss, id, filePayload(validHash), nil, nil)
 	fs.put(id, []byte{0x00, 0xFF, 0x10, 0x20})
 
 	c, rec := newEchoContext(decryptBody(id, validHash))
-	if err := Decrypt(c); err != nil {
+	if err := h.Decrypt(c); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if rec.Code != http.StatusOK {
@@ -301,14 +301,14 @@ func TestDecrypt_FileSecret_StreamsBinary(t *testing.T) {
 }
 
 func TestDecrypt_FileSecret_DeletedOnLastView(t *testing.T) {
-	ss, fs := setupMockStores()
+	h, ss, fs := setupMockStores()
 
 	const id = "abcdefghijklmnob"
 	seedSecret(t, ss, id, filePayload(validHash), nil, ptrInt(1))
 	fs.put(id, []byte("filedata"))
 
 	c, _ := newEchoContext(decryptBody(id, validHash))
-	if err := Decrypt(c); err != nil {
+	if err := h.Decrypt(c); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -321,7 +321,7 @@ func TestDecrypt_FileSecret_DeletedOnLastView(t *testing.T) {
 }
 
 func TestDecrypt_FileReadFailure_500AndViewIntact(t *testing.T) {
-	ss, fs := setupMockStores()
+	h, ss, fs := setupMockStores()
 	fs.failOp = "get"
 
 	const id = "abcdefghijklmnoc"
@@ -329,7 +329,7 @@ func TestDecrypt_FileReadFailure_500AndViewIntact(t *testing.T) {
 	fs.put(id, []byte("filedata"))
 
 	c, _ := newEchoContext(decryptBody(id, validHash))
-	assertHTTPError(t, Decrypt(c), http.StatusInternalServerError)
+	assertHTTPError(t, h.Decrypt(c), http.StatusInternalServerError)
 
 	if ss.called("consume") {
 		t.Error("a file store failure must not consume a view")
@@ -340,14 +340,14 @@ func TestDecrypt_FileReadFailure_500AndViewIntact(t *testing.T) {
 }
 
 func TestDecrypt_FileSecret_SurvivesUntilLastView(t *testing.T) {
-	ss, fs := setupMockStores()
+	h, ss, fs := setupMockStores()
 
 	const id = "abcdefghijklmnod"
 	seedSecret(t, ss, id, filePayload(validHash), nil, ptrInt(2))
 	fs.put(id, []byte("filedata"))
 
 	c, _ := newEchoContext(decryptBody(id, validHash))
-	if err := Decrypt(c); err != nil {
+	if err := h.Decrypt(c); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 

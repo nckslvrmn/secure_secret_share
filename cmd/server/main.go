@@ -6,20 +6,18 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
-	"log/slog"
-
 	echo "github.com/labstack/echo/v5"
 	"github.com/labstack/echo/v5/middleware"
 	"github.com/nckslvrmn/whisper/internal/config"
 	"github.com/nckslvrmn/whisper/internal/handlers"
 	custommw "github.com/nckslvrmn/whisper/internal/middleware"
-	"github.com/nckslvrmn/whisper/internal/storage"
 )
 
 type TemplateRegistry struct {
@@ -33,30 +31,9 @@ func (t *TemplateRegistry) Render(c *echo.Context, w io.Writer, name string, dat
 	return echo.ErrNotFound
 }
 
-type TemplateData struct {
-	ProjectName      string
-	AdvancedFeatures bool
-	MaxFileSizeMB    int
-	MaxTextSizeMB    int
-}
-
-func getTemplateData() TemplateData {
-	return TemplateData{
-		ProjectName:      config.ProjectName,
-		AdvancedFeatures: config.AdvancedFeatures,
-		MaxFileSizeMB:    config.MaxFileSizeMB,
-		MaxTextSizeMB:    config.MaxTextSizeMB,
-	}
-}
-
 // runHealthcheck backs the container HEALTHCHECK. The scratch image has no
 // shell or curl, so the binary probes itself.
-func runHealthcheck() int {
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "8081"
-	}
-
+func runHealthcheck(port string) int {
 	client := &http.Client{Timeout: 3 * time.Second}
 	resp, err := client.Get("http://localhost:" + port + "/healthz")
 	if err != nil {
@@ -75,20 +52,19 @@ func runHealthcheck() int {
 func main() {
 	healthcheck := flag.Bool("healthcheck", false, "probe a running server on $PORT and exit 0 when healthy")
 	flag.Parse()
+	cfg := config.Load()
 	if *healthcheck {
-		os.Exit(runHealthcheck())
+		os.Exit(runHealthcheck(cfg.App.Port))
 	}
 
 	e := echo.New()
 	slog.SetDefault(e.Logger)
 
-	if err := config.LoadAppConfig(); err != nil {
-		fatal(e.Logger, "loading config", err)
-	}
-
-	if err := storage.Initialize(); err != nil {
+	stores, err := openStores(cfg.Storage)
+	if err != nil {
 		fatal(e.Logger, "initializing storage", err)
 	}
+	h := handlers.New(cfg.App, stores)
 
 	compressedCache := custommw.NewCompressedFileCache("web/static")
 	if err := compressedCache.PrecompressStaticFiles(); err != nil {
@@ -154,22 +130,22 @@ func main() {
 		Timeout: 30 * time.Second,
 	}))
 
-	e.Use(middleware.BodyLimit(int64(config.MaxFileSizeMB) * 1024 * 1024))
+	e.Use(middleware.BodyLimit(int64(cfg.App.MaxFileSizeMB) * 1024 * 1024))
 
 	e.Use(middleware.RateLimiter(middleware.NewRateLimiterMemoryStore(100)))
 
-	e.GET("/", index)
+	e.GET("/", page("index", cfg.App))
 	e.GET("/healthz", healthz)
-	e.GET("/secret/:secret_id", secret)
-	e.POST("/encrypt", handlers.EncryptString)
-	e.POST("/encrypt_file", handlers.EncryptFile)
-	e.POST("/decrypt", handlers.Decrypt)
+	e.GET("/secret/:secret_id", page("secret", cfg.App))
+	e.POST("/encrypt", h.EncryptString)
+	e.POST("/encrypt_file", h.EncryptFile)
+	e.POST("/decrypt", h.Decrypt)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	sc := echo.StartConfig{
-		Address:         ":" + config.Port,
+		Address:         ":" + cfg.App.Port,
 		HideBanner:      true,
 		HidePort:        true,
 		GracefulTimeout: 10 * time.Second,
@@ -181,7 +157,7 @@ func main() {
 		fatal(e.Logger, "serving", err)
 	}
 
-	if err := storage.Close(); err != nil {
+	if err := stores.Close(); err != nil {
 		e.Logger.Error("error closing storage", "error", err)
 	}
 
@@ -197,10 +173,8 @@ func healthz(c *echo.Context) error {
 	return c.JSON(http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func index(c *echo.Context) error {
-	return c.Render(http.StatusOK, "index", getTemplateData())
-}
-
-func secret(c *echo.Context) error {
-	return c.Render(http.StatusOK, "secret", getTemplateData())
+func page(name string, data config.App) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		return c.Render(http.StatusOK, name, data)
+	}
 }

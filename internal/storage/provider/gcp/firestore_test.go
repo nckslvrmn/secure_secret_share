@@ -2,13 +2,13 @@ package gcp
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"maps"
 	"math"
 	"testing"
 
-	storagetypes "github.com/nckslvrmn/whisper/internal/storage/types"
-	"github.com/nckslvrmn/whisper/pkg/utils"
+	"github.com/nckslvrmn/whisper/internal/storage"
 )
 
 // fakeDocs applies transaction mutations immediately, which is enough to cover
@@ -20,7 +20,7 @@ type fakeDocs struct {
 func (f *fakeDocs) Get(ctx context.Context, id string) (map[string]any, error) {
 	doc, ok := f.docs[id]
 	if !ok {
-		return nil, storagetypes.ErrNotFound
+		return nil, storage.ErrNotFound
 	}
 	return maps.Clone(doc), nil
 }
@@ -108,7 +108,7 @@ func TestFirestore_GetSecret_NotFound(t *testing.T) {
 	store, _ := newTestFirestoreStore(t)
 
 	_, _, err := store.GetSecret(context.Background(), "missing123456789")
-	if !errors.Is(err, storagetypes.ErrNotFound) {
+	if !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
 }
@@ -118,7 +118,7 @@ func TestFirestore_GetSecret_LegacyBase64Payload(t *testing.T) {
 
 	payload := []byte(`{"passwordHash":"abc","ttl":123}`)
 	fake.docs["legacyblob123456"] = map[string]any{
-		"data":       utils.B64E(payload),
+		"data":       base64.URLEncoding.EncodeToString(payload),
 		"view_count": int64(3),
 	}
 
@@ -173,7 +173,7 @@ func TestFirestore_ConsumeView_Unlimited(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConsumeView: %v", err)
 	}
-	if remaining != storagetypes.UnlimitedViews {
+	if remaining != storage.UnlimitedViews {
 		t.Errorf("remaining = %d, want UnlimitedViews", remaining)
 	}
 }
@@ -187,7 +187,7 @@ func TestFirestore_ConsumeView_LegacyZeroMeansUnlimited(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConsumeView: %v", err)
 	}
-	if remaining != storagetypes.UnlimitedViews {
+	if remaining != storage.UnlimitedViews {
 		t.Errorf("remaining = %d, want UnlimitedViews", remaining)
 	}
 	if _, ok := fake.docs["legacyzero123456"]; !ok {
@@ -198,7 +198,7 @@ func TestFirestore_ConsumeView_LegacyZeroMeansUnlimited(t *testing.T) {
 func TestFirestore_ConsumeView_Missing(t *testing.T) {
 	store, _ := newTestFirestoreStore(t)
 
-	if _, err := store.ConsumeView(context.Background(), "missing123456789"); !errors.Is(err, storagetypes.ErrNotFound) {
+	if _, err := store.ConsumeView(context.Background(), "missing123456789"); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
 }

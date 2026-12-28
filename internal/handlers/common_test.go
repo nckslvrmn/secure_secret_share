@@ -6,8 +6,6 @@ import (
 	"time"
 
 	echo "github.com/labstack/echo/v5"
-
-	"github.com/nckslvrmn/whisper/internal/config"
 )
 
 // --- validateSecretID ---
@@ -85,9 +83,6 @@ func TestValidatePasswordHash_Invalid(t *testing.T) {
 // --- validateLimits ---
 
 func TestValidateLimits_AdvancedOff_RequiresBoth(t *testing.T) {
-	config.AdvancedFeatures = false
-	defer func() { config.AdvancedFeatures = true }()
-
 	ttl := time.Now().Add(time.Hour).Unix()
 	vc := 1
 
@@ -100,26 +95,24 @@ func TestValidateLimits_AdvancedOff_RequiresBoth(t *testing.T) {
 		"only ttl":        {nil, &ttl},
 	}
 	for name, c := range cases {
-		if err := validateLimits(c.viewCount, c.ttl); err == nil {
+		if err := validateLimits(false, c.viewCount, c.ttl); err == nil {
 			t.Errorf("%s: expected an error when advanced features are disabled", name)
 		}
 	}
 
-	if err := validateLimits(&vc, &ttl); err != nil {
+	if err := validateLimits(false, &vc, &ttl); err != nil {
 		t.Errorf("both set: unexpected error %v", err)
 	}
 }
 
 func TestValidateLimits_ViewCountRange(t *testing.T) {
-	config.AdvancedFeatures = true
-
 	for _, vc := range []int{0, 1, 5, 10} {
-		if err := validateLimits(&vc, nil); err != nil {
+		if err := validateLimits(true, &vc, nil); err != nil {
 			t.Errorf("viewCount %d: unexpected error %v", vc, err)
 		}
 	}
 	for _, vc := range []int{-1, 11, 100} {
-		err := validateLimits(&vc, nil)
+		err := validateLimits(true, &vc, nil)
 		if err == nil {
 			t.Errorf("viewCount %d: expected an error", vc)
 		} else if he := err.(*echo.HTTPError); he.Code != http.StatusBadRequest {
@@ -129,20 +122,29 @@ func TestValidateLimits_ViewCountRange(t *testing.T) {
 }
 
 func TestValidateLimits_TTLRange(t *testing.T) {
-	config.AdvancedFeatures = true
-
 	past := time.Now().Add(-time.Minute).Unix()
-	if err := validateLimits(nil, &past); err == nil {
+	if err := validateLimits(true, nil, &past); err == nil {
 		t.Error("expected an error for a TTL in the past")
 	}
 
 	tooFar := time.Now().Add(31 * 24 * time.Hour).Unix()
-	if err := validateLimits(nil, &tooFar); err == nil {
+	if err := validateLimits(true, nil, &tooFar); err == nil {
 		t.Error("expected an error for a TTL beyond 30 days")
 	}
 
 	ok := time.Now().Add(24 * time.Hour).Unix()
-	if err := validateLimits(nil, &ok); err != nil {
+	if err := validateLimits(true, nil, &ok); err != nil {
 		t.Errorf("unexpected error for a valid TTL: %v", err)
+	}
+}
+
+func TestNewSecretID(t *testing.T) {
+	seen := make(map[string]bool)
+	for range 100 {
+		id := newSecretID()
+		if !validateSecretID(id) || seen[id] {
+			t.Fatalf("invalid or duplicate secret ID %q", id)
+		}
+		seen[id] = true
 	}
 }

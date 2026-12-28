@@ -2,15 +2,14 @@ package aws
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"strconv"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	dynamotypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-	"github.com/nckslvrmn/whisper/internal/config"
-	storagetypes "github.com/nckslvrmn/whisper/internal/storage/types"
-	"github.com/nckslvrmn/whisper/pkg/utils"
+	"github.com/nckslvrmn/whisper/internal/storage"
 )
 
 // fakeDynamo implements the exact conditional operations DynamoStore issues.
@@ -93,9 +92,8 @@ func (f *fakeDynamo) UpdateItem(ctx context.Context, params *dynamodb.UpdateItem
 
 func newTestDynamoStore(t *testing.T) (*DynamoStore, *fakeDynamo) {
 	t.Helper()
-	config.DynamoTable = "test-table"
 	fake := newFakeDynamo()
-	return &DynamoStore{client: fake}, fake
+	return &DynamoStore{client: fake, table: "test-table"}, fake
 }
 
 func ptrInt(n int) *int { return &n }
@@ -145,7 +143,7 @@ func TestDynamo_GetSecret_NotFound(t *testing.T) {
 	store, _ := newTestDynamoStore(t)
 
 	_, _, err := store.GetSecret(context.Background(), "missing123456789")
-	if !errors.Is(err, storagetypes.ErrNotFound) {
+	if !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
 }
@@ -156,7 +154,7 @@ func TestDynamo_GetSecret_LegacyBase64Payload(t *testing.T) {
 	payload := []byte(`{"passwordHash":"abc","viewCount":2}`)
 	fake.items["legacyblob123456"] = map[string]dynamotypes.AttributeValue{
 		"secret_id": &dynamotypes.AttributeValueMemberS{Value: "legacyblob123456"},
-		"data":      &dynamotypes.AttributeValueMemberS{Value: utils.B64E(payload)},
+		"data":      &dynamotypes.AttributeValueMemberS{Value: base64.URLEncoding.EncodeToString(payload)},
 	}
 
 	got, _, err := store.GetSecret(context.Background(), "legacyblob123456")
@@ -210,7 +208,7 @@ func TestDynamo_ConsumeView_Unlimited(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConsumeView: %v", err)
 	}
-	if remaining != storagetypes.UnlimitedViews {
+	if remaining != storage.UnlimitedViews {
 		t.Errorf("remaining = %d, want UnlimitedViews", remaining)
 	}
 }
@@ -226,7 +224,7 @@ func TestDynamo_ConsumeView_LegacyZeroMeansUnlimited(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConsumeView: %v", err)
 	}
-	if remaining != storagetypes.UnlimitedViews {
+	if remaining != storage.UnlimitedViews {
 		t.Errorf("remaining = %d, want UnlimitedViews", remaining)
 	}
 }
@@ -234,7 +232,7 @@ func TestDynamo_ConsumeView_LegacyZeroMeansUnlimited(t *testing.T) {
 func TestDynamo_ConsumeView_Missing(t *testing.T) {
 	store, _ := newTestDynamoStore(t)
 
-	if _, err := store.ConsumeView(context.Background(), "missing123456789"); !errors.Is(err, storagetypes.ErrNotFound) {
+	if _, err := store.ConsumeView(context.Background(), "missing123456789"); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
 }
@@ -266,7 +264,7 @@ func TestDynamo_ConsumeView_PersistentRaceReturnsNotFound(t *testing.T) {
 	fake.condFailDelete = true
 	fake.condFailUpdate = true
 
-	if _, err := store.ConsumeView(ctx, "racedtwice123456"); !errors.Is(err, storagetypes.ErrNotFound) {
+	if _, err := store.ConsumeView(ctx, "racedtwice123456"); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
 	if _, ok := fake.items["racedtwice123456"]; !ok {
@@ -282,7 +280,7 @@ func TestDynamo_ConsumeView_ItemVanishedMidRace(t *testing.T) {
 	fake.beforeUpdate = func() { delete(fake.items, "vanished12345678") }
 	fake.condFailUpdate = true
 
-	if _, err := store.ConsumeView(ctx, "vanished12345678"); !errors.Is(err, storagetypes.ErrNotFound) {
+	if _, err := store.ConsumeView(ctx, "vanished12345678"); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
 }
@@ -299,7 +297,7 @@ func TestDynamo_ConsumeView_OutOfRangeCounterFailsClosed(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected an error for an out-of-range counter, got remaining = %d", remaining)
 	}
-	if remaining == storagetypes.UnlimitedViews {
+	if remaining == storage.UnlimitedViews {
 		t.Error("a corrupt counter must not read as unlimited views")
 	}
 }

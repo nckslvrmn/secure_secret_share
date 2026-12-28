@@ -6,8 +6,7 @@ import (
 	"fmt"
 
 	"cloud.google.com/go/firestore"
-	"github.com/nckslvrmn/whisper/internal/config"
-	storagetypes "github.com/nckslvrmn/whisper/internal/storage/types"
+	"github.com/nckslvrmn/whisper/internal/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -32,16 +31,16 @@ type FirestoreStore struct {
 	docs   docStore
 }
 
-func NewFirestoreStore() (storagetypes.SecretStore, error) {
+func NewFirestoreStore(project, database string) (storage.SecretStore, error) {
 	ctx := context.Background()
-	client, err := firestore.NewClientWithDatabase(ctx, config.GCPProjectID, config.FirestoreDatabase)
+	client, err := firestore.NewClientWithDatabase(ctx, project, database)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create firestore client: %w", err)
 	}
 
 	return &FirestoreStore{
 		client: client,
-		docs:   &firestoreDocs{client: client},
+		docs:   &firestoreDocs{client: client, collection: database},
 	}, nil
 }
 
@@ -76,7 +75,7 @@ func (f *FirestoreStore) GetSecret(ctx context.Context, id string) ([]byte, *int
 		return nil, nil, fmt.Errorf("data field not found")
 	}
 
-	payload, err := storagetypes.DecodeStoredPayload(stored)
+	payload, err := storage.DecodeStoredPayload(stored)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to decode data: %w", err)
 	}
@@ -85,7 +84,7 @@ func (f *FirestoreStore) GetSecret(ctx context.Context, id string) ([]byte, *int
 }
 
 func (f *FirestoreStore) ConsumeView(ctx context.Context, id string) (int, error) {
-	remaining := storagetypes.UnlimitedViews
+	remaining := storage.UnlimitedViews
 
 	err := f.docs.RunTransaction(ctx, func(ctx context.Context, tx docTx) error {
 		data, err := tx.Get(id)
@@ -97,7 +96,7 @@ func (f *FirestoreStore) ConsumeView(ctx context.Context, id string) (int, error
 		// deletes the doc, so a stored 0 can only be legacy data.
 		viewCount := intField(data, "view_count")
 		if viewCount == nil || *viewCount == 0 {
-			remaining = storagetypes.UnlimitedViews
+			remaining = storage.UnlimitedViews
 			return nil
 		}
 
@@ -116,8 +115,8 @@ func (f *FirestoreStore) ConsumeView(ctx context.Context, id string) (int, error
 		return tx.Set(id, data)
 	})
 	if err != nil {
-		if errors.Is(err, storagetypes.ErrNotFound) {
-			return 0, storagetypes.ErrNotFound
+		if errors.Is(err, storage.ErrNotFound) {
+			return 0, storage.ErrNotFound
 		}
 		return 0, fmt.Errorf("failed to consume view: %w", err)
 	}
@@ -157,18 +156,19 @@ func intField(data map[string]any, name string) *int64 {
 // --- Firestore-backed docStore ---
 
 type firestoreDocs struct {
-	client *firestore.Client
+	collection string
+	client     *firestore.Client
 }
 
 func (d *firestoreDocs) doc(id string) *firestore.DocumentRef {
-	return d.client.Collection(config.FirestoreDatabase).Doc(id)
+	return d.client.Collection(d.collection).Doc(id)
 }
 
 func (d *firestoreDocs) Get(ctx context.Context, id string) (map[string]any, error) {
 	snapshot, err := d.doc(id).Get(ctx)
 	if err != nil {
 		if status.Code(err) == codes.NotFound {
-			return nil, storagetypes.ErrNotFound
+			return nil, storage.ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to get secret from Firestore: %w", err)
 	}
@@ -203,7 +203,7 @@ func (t *firestoreTx) Get(id string) (map[string]any, error) {
 	snapshot, err := t.tx.Get(t.docs.doc(id))
 	if err != nil {
 		if status.Code(err) == codes.NotFound {
-			return nil, storagetypes.ErrNotFound
+			return nil, storage.ErrNotFound
 		}
 		return nil, err
 	}

@@ -25,6 +25,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
 
       - name: Cache Cargo registry and build artifacts
         uses: actions/cache@v6
@@ -41,7 +42,10 @@ jobs:
         run: cargo fmt --check
 
       - name: Run tests
-        run: cargo test --lib
+        run: cargo test --locked --release --lib
 
       - name: Run clippy
-        run: cargo clippy --lib -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Build browser module
+        run: cargo build --locked --release --target wasm32-unknown-unknown

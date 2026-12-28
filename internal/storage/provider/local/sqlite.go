@@ -11,18 +11,18 @@ import (
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
-	storagetypes "github.com/nckslvrmn/whisper/internal/storage/types"
+	"github.com/nckslvrmn/whisper/internal/storage"
 )
 
 const janitorInterval = 1 * time.Hour
 
 type SQLiteStore struct {
 	db        *sql.DB
-	fileStore storagetypes.FileStore
+	fileStore storage.FileStore
 	done      chan struct{}
 }
 
-func NewSQLiteStore(dataDir string, fileStore storagetypes.FileStore) (storagetypes.SecretStore, error) {
+func NewSQLiteStore(dataDir string, fileStore storage.FileStore) (storage.SecretStore, error) {
 	dbPath := filepath.Join(dataDir, "secrets.db")
 
 	if err := os.MkdirAll(dataDir, 0755); err != nil {
@@ -118,13 +118,13 @@ func (s *SQLiteStore) GetSecret(ctx context.Context, id string) ([]byte, *int64,
 
 	err := s.db.QueryRowContext(ctx, `SELECT data, ttl FROM secrets WHERE secret_id = ?`, id).Scan(&stored, &ttl)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil, storagetypes.ErrNotFound
+		return nil, nil, storage.ErrNotFound
 	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to get secret: %w", err)
 	}
 
-	payload, err := storagetypes.DecodeStoredPayload(stored)
+	payload, err := storage.DecodeStoredPayload(stored)
 	if err != nil {
 		return nil, nil, fmt.Errorf("invalid data encoding: %w", err)
 	}
@@ -167,12 +167,12 @@ func (s *SQLiteStore) ConsumeView(ctx context.Context, id string) (int, error) {
 		var viewCount sql.NullInt64
 		err := tx.QueryRowContext(ctx, `SELECT view_count FROM secrets WHERE secret_id = ?`, id).Scan(&viewCount)
 		if errors.Is(err, sql.ErrNoRows) {
-			return 0, storagetypes.ErrNotFound
+			return 0, storage.ErrNotFound
 		}
 		if err != nil {
 			return 0, fmt.Errorf("failed to read view count: %w", err)
 		}
-		return storagetypes.UnlimitedViews, nil
+		return storage.UnlimitedViews, nil
 
 	default:
 		return 0, fmt.Errorf("failed to consume view: %w", err)

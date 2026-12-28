@@ -14,7 +14,7 @@ import (
 // in via include_str!. Regenerate with:
 //
 //	go test ./pkg/client -run TestCryptoVectors -update
-const vectorsPath = "../../crypto_vectors.json"
+const vectorsPath = "../../docs/crypto_vectors.json"
 
 var updateVectors = flag.Bool("update", false, "regenerate crypto_vectors.json")
 

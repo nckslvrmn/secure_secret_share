@@ -16,20 +16,21 @@ The key words **MUST**, **MUST NOT**, **SHOULD**, and **MAY** are to be interpre
 
 ## 1. Overview
 
-Whisper is a zero-knowledge, one-shot secret delivery format. A sender encrypts a payload in their own process, uploads only ciphertext plus non-secret framing to a server, and receives back a secret ID and a display passphrase. A recipient presents the ID and passphrase to the server, which returns the ciphertext if an authentication value derived from the passphrase matches, then decrements a view counter.
+Whisper shares client-encrypted text and files. The sender generates a display passphrase locally. The server receives ciphertext, public framing, a **sensitive bearer credential** called `passwordHash`, and any access limits. It returns a secret ID. The sender shares the ID and display passphrase with the recipient.
 
-The server never has the plaintext, the passphrase, the encryption key, or the KDF salt. It stores, returns, expires, and deletes records.
+The recipient derives the credential locally and sends the ID and credential to the server. The server checks access and, for a limited secret, consumes a view **before** returning ciphertext. Only the recipient client decrypts the response. See [the threat model](THREAT_MODEL.md) for the assumptions about clients, transport, code delivery and storage.
 
 ```
 sender                              server                          recipient
 ──────                              ──────                          ─────────
-passphrase = random(32)
+passphrase = sample 32 characters (§5)
 salt       = random(16)
 keys       = KDF(passphrase, salt)
 ct         = AEAD(enc_key, ...)
              ── POST /encrypt {auth, ct, nonce, header} ──►
              ◄── secretId ──
 display = b64(salt) || passphrase
+share ID and display separately
              ─────────── out of band ───────────────────────────────►
                                     ◄── POST /decrypt {id, auth} ──
                                     ── ct, nonce, header ──►
@@ -51,15 +52,15 @@ Primitives, all fixed for version 1:
 
 | Purpose | Algorithm |
 |---------|-----------|
-| Password hashing | Argon2id, version `0x13` (19) |
-| Key separation | HKDF-SHA256, RFC 5869 extract-then-expand |
+| Password hashing | [Argon2id](https://www.rfc-editor.org/rfc/rfc9106.html), version `0x13` (19) |
+| Key separation | HKDF-SHA256, [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869.html) extract-then-expand |
 | AEAD | XChaCha20-Poly1305, 24-byte nonce, 16-byte tag |
 
 ---
 
 ## 3. Constants
 
-Every value below is normative. Changing any of them produces a different, incompatible format.
+Senders use the following parameters for version 1. See §5.1 for the distinction between generation and decoding.
 
 | Constant | Value | Notes |
 |----------|-------|-------|
@@ -76,7 +77,7 @@ Every value below is normative. Changing any of them produces a different, incom
 | Auth label | `whisper-auth-v1` | HKDF `info` |
 | Encryption label | `whisper-encryption-v1` | HKDF `info` |
 
-`SALT_B64_LEN` **MUST** equal the encoded length of `SALT_SIZE` bytes. The Rust tests assert this, and the display-passphrase vectors pin the split for both implementations. The constant is duplicated in `wasm/src/lib.rs`, `pkg/client/crypto.go`, and `web/static/main.js`, and all three must change together.
+`SALT_B64_LEN` **MUST** equal the encoded length of `SALT_SIZE` bytes. The Rust tests assert this, and the display-passphrase vectors pin the split for both implementations. The constant is duplicated in `wasm/src/encoding.rs`, `pkg/client/crypto.go`, and `web/static/main.js`, and all three must change together.
 
 ---
 
@@ -100,30 +101,17 @@ Notes:
 - The salt is used twice, as the Argon2 salt and as the HKDF extract salt. Both uses are required for vector compatibility.
 - HKDF `info` labels are ASCII, with no trailing NUL.
 - `enc_key` is the only key that touches the AEAD. `auth_key` is a bearer credential presented to the server and **MUST NOT** be used for encryption.
-- An implementation **MUST NOT** derive `passwordHash` by any route other than the HKDF split. Deriving it from `root` directly, or reusing `enc_key`, hands the server the encryption key.
+- An implementation **MUST NOT** derive `passwordHash` by any route other than the HKDF split. The server receives the authentication output only. Sending the root or encryption key would disclose decryption capability.
 
-### 4.1 Two-secret key derivation, the 1Password model
+### 4.1 Handling the two inputs
 
-Whisper's salt handling follows the principle 1Password calls two-secret key derivation, or 2SKD. The key that unlocks the data comes from two independent inputs, and the server never receives one of them, so a full server compromise leaves the attacker unable to start an offline attack.
-
-| | 1Password | Whisper |
-|---|---|---|
-| Secret 1 | Account password, human-chosen, low entropy | Passphrase, 32 random chars, ~199 bits |
-| Secret 2 | Secret Key, 128 bits, generated on device | Salt, 128 bits, generated on device |
-| Server holds | SRP verifier | `passwordHash` = `hex(auth_key)` |
-| Server sees secret 2? | Never | Never |
-| Combination | `PBKDF2(password)` XOR `HKDF(secret key)` | `Argon2id(passphrase, salt)`, salt also HKDF-extract salt |
-| Scope of secret 2 | Per account, long-lived | Per secret, single-use |
-
-In both systems the stored value can't be ground offline, because 128 bits of the derivation input were never transmitted. In 1Password this is what lets a weak human password survive a breach of their vaults. Whisper's passphrase is already random and high-entropy, so 2SKD is defense in depth here. It matters if a deployment ever accepts user-chosen passphrases, or if a passphrase is partially disclosed, such as truncated in a log or half-visible over a shoulder.
-
-The analogy stops at transport. 1Password users hold and transmit their two secrets separately, so learning one still leaves the attacker with nothing. Whisper's two secrets travel together inside one display passphrase, so 2SKD does nothing against an adversary who intercepts that string. See [THREAT_MODEL.md](THREAT_MODEL.md) §4.
+Generate the passphrase and salt independently for each secret. Keep both local during API calls. The server stores neither input in the protocol record. Both travel together in one display string, so possession of that string supplies both inputs. This is not multi-factor authentication. See [threat model §4](THREAT_MODEL.md#4-display-passphrase-handling).
 
 ---
 
 ## 5. Passphrase generation
 
-The passphrase alphabet is exactly these 75 characters, in this order:
+The passphrase alphabet contains these 75 characters.
 
 ```
 abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&*+-=?@_~
@@ -144,7 +132,7 @@ A 32-character passphrase carries `32 × log₂(75) ≈ 199` bits of entropy.
 
 ### 5.1 Display passphrase
 
-The display passphrase carries the salt, so the server never stores it:
+The display passphrase carries the salt outside the protocol record.
 
 ```
 display_passphrase = b64(salt) ‖ passphrase
@@ -159,7 +147,7 @@ To decompose it, split at exactly `SALT_B64_LEN`, 24 characters. A decoder **MUS
 3. reject the result if it is not exactly 16 bytes;
 4. treat the entire remainder as the passphrase, without trimming or normalization.
 
-The remainder is not required to be 32 characters. Decoders don't validate its length, so the passphrase length can change without breaking existing secrets. A wrong passphrase fails at the AEAD tag check, not at parse time.
+New senders **MUST** generate the 32-character suffix in §5. The Go SDK and browser splitters accept any nonempty suffix. The CLI explicitly checks for 56 bytes. A well-formed but incorrect credential normally fails at the server (§8.6) before local decryption. An offline decryption with an incorrect key fails authentication.
 
 The salt **MUST NOT** be sent to the server in any request, header, or query parameter.
 
@@ -167,7 +155,7 @@ The salt **MUST NOT** be sent to the server in any request, header, or query par
 
 ## 6. Text secret format
 
-Encryption, given plaintext `M`:
+Encode plaintext `M` as UTF-8. In both §6 and §7, `Seal` returns ciphertext followed by the 16-byte authentication tag. The nonce is carried separately.
 
 ```
 passphrase = random passphrase (§5)
@@ -200,7 +188,7 @@ Plaintext is UTF-8. A decoder that yields invalid UTF-8 for a text secret **MUST
 
 ## 7. File secret format
 
-A file secret encrypts two payloads under the same `enc_key` with two distinct nonces. Reusing one nonce for both would leak the XOR of the two plaintexts and allow forgeries, so the metadata carries its own nonce inline.
+A file secret encrypts content and metadata under the same `enc_key`. Use a fresh independent 24-byte nonce for each. The metadata carries its own nonce inline.
 
 ```
 passphrase = random passphrase (§5)
@@ -236,18 +224,17 @@ The metadata plaintext is a compact JSON object with exactly two string keys, in
 {"file_name":"notes.bin","file_type":"application/octet-stream"}
 ```
 
-Decoders **MUST** parse this as JSON and **MUST NOT** rely on byte-for-byte reproduction, for two reasons:
+Decoders **MUST** parse JSON and accept equivalent string escapes. For example, Go's default encoder emits `\u003c`, `\u003e` and `\u0026` for `<`, `>` and `&`, while Rust's encoder can emit those characters literally. Equivalent objects can have different serialized bytes. The published file vector specifies the exact UTF-8 serialization for its inputs.
 
-- Go's `encoding/json` escapes `<`, `>`, and `&` as `<`, `>`, and `&` by default, and `serde_json` emits them literally. A filename containing those characters produces different but equivalent metadata plaintext in the Go and Rust encoders. Decoders parse the field and never compare it, so interoperability holds, but the file conformance vectors are only byte-reproducible for filenames without those characters.
-- A missing or non-string `file_name` or `file_type` **MUST** be treated as an empty string, not an error.
+Treat a missing or non-string `file_name` or `file_type` as an empty string.
 
-Filenames are attacker-controlled from the recipient's side. A client that writes the decrypted file to disk **MUST** sanitize the name, because the format places no constraint on it and permits path separators.
+Recipients must treat filenames as untrusted sender input. A client that writes the decrypted file to disk **MUST** sanitize the name, because the format places no constraint on it and permits path separators.
 
 ---
 
 ## 8. Wire protocol
 
-All endpoints are on the Whisper server origin. There are no accounts and no sessions, and `passwordHash` is the only authentication.
+Use HTTPS for remote deployments. There are no account sessions. Uploads register a credential. Retrieval requires that credential and the ID. Neither operation authenticates a person.
 
 ### 8.1 `POST /encrypt`: store a text secret
 
@@ -264,7 +251,7 @@ Request, `application/json`:
 }
 ```
 
-`viewCount` and `ttl`, in absolute Unix seconds, are optional in the schema, but §8.5 governs when the server accepts them. Response `200`:
+The example timestamp is illustrative. Use a future Unix timestamp in **seconds** for `ttl`. The integer `viewCount` counts reads. See §8.5 for when these fields are required. The response is HTTP 200.
 
 ```json
 {"status": "success", "secretId": "<16 alphanumeric chars>"}
@@ -274,12 +261,12 @@ Request, `application/json`:
 
 `multipart/form-data` with exactly two parts, in this order:
 
-1. part name `payload`: a JSON object with `passwordHash`, `encryptedMetadata`, `nonce`, `header`, and optional `viewCount` and `ttl`. Capped at 64 KiB.
+1. part name `payload`: a JSON object with `passwordHash`, `encryptedMetadata`, `nonce`, `header`, and optional `viewCount` and `ttl`. Send at most 64 KiB. The reference handler reads at most that many bytes of JSON and does not separately reject every oversized part.
 2. part name `file`: the raw ciphertext bytes.
 
 Order matters. The server streams the request and reads the payload part before the file part, so it can reject an invalid request without buffering the upload. A third part, a missing part, an out-of-order part, or an empty file part **MUST** be rejected. The response is identical to §8.1.
 
-Ciphertext on this path is raw, never base64, so `MAX_FILE_SIZE_MB` is the true limit rather than 3/4 of it.
+The file part contains raw ciphertext. The server also applies `MAX_FILE_SIZE_MB` to the **whole request body**, including the authentication tag, metadata, multipart headers and boundaries. The maximum plaintext size is therefore smaller than that setting.
 
 ### 8.3 `POST /decrypt`: retrieve and consume
 
@@ -309,7 +296,7 @@ Response for a file secret, `200 application/octet-stream`. The body is the raw 
 | `X-Whisper-Encrypted-Metadata` | `b64(meta_nonce ‖ meta_ct)` |
 | `X-Whisper-Is-File` | `true` |
 
-A successful `/decrypt` consumes one view. When the remaining count reaches zero the server deletes the secret record, and for file secrets the stored ciphertext too, including when the client disconnects mid-download.
+The server opens a file reader before consuming a view. On the last limited view, the record is deleted as part of view consumption. After streaming, the server attempts a separate file deletion even on a stream error. A view can be spent without the recipient receiving or decrypting the response. See §9 for retention.
 
 ### 8.4 `GET /secret/:secret_id` and `GET /healthz`
 
@@ -317,7 +304,7 @@ A successful `/decrypt` consumes one view. When the remaining count reaches zero
 
 ### 8.5 Server validation
 
-A conforming server **MUST** enforce:
+A conforming server **MUST** enforce the following rules for the applicable endpoints. The status codes describe handler validation. An earlier request-body limit can return `413`. Size settings use MiB (1,048,576 bytes).
 
 | Rule | Failure |
 |------|---------|
@@ -325,23 +312,21 @@ A conforming server **MUST** enforce:
 | `passwordHash` matches `^[a-f0-9]{64}$` | `400` |
 | `encryptedData` or `encryptedMetadata` present and non-empty | `400` |
 | `nonce` and `header` present and non-empty | `400` |
-| `encryptedData` length ≤ `MAX_TEXT_SIZE_MB` | `400` |
-| file part length ≤ `MAX_FILE_SIZE_MB`, aborted mid-stream | `400` |
+| Base64-encoded `encryptedData` fits in `MAX_TEXT_SIZE_MB` MiB | `400` |
+| Ciphertext file part fits in `MAX_FILE_SIZE_MB` MiB | `400` |
 | `viewCount` in `0..=10`, where 0 is unlimited | `400` |
 | `ttl` strictly in the future and at most 30 days out | `400` |
 | when advanced features are disabled, both `viewCount` and `ttl` present | `400` |
 
-The reference server does **not** check that `nonce` and `header` decode to 24 and 16 bytes. Clients enforce that at decrypt time. A server **MAY** check it too, since both are non-secret framing.
+With advanced features enabled, omitting `viewCount` means unlimited views and omitting `ttl` means no deadline. An explicit zero view count requests unlimited reads in either mode.
+
+The server checks for the presence of the nonce and header, not their decoded lengths. The Go SDK checks both lengths. Rust checks the nonce length and decodes the header as associated data without checking its length. Senders must use the lengths in §3.
 
 ### 8.6 Uniform failure
 
-A missing secret, an expired secret, an exhausted secret, and a wrong `passwordHash` **MUST** all produce the same response:
+For a syntactically valid request, a missing, expired or exhausted record and an incorrect credential normally produce HTTP 404 with the message `Secret not found or already viewed`. Malformed requests and backend errors are separate cases.
 
-```
-404  "Secret not found or already viewed"
-```
-
-The `passwordHash` comparison **MUST** be constant-time. Together these stop the server from revealing whether an ID exists or a passphrase is wrong. Clients therefore can't report a `404` to the user as specifically "wrong passphrase".
+The server **MUST** compare equal-length credentials in constant time. This applies to the comparison only. Storage operations, expiry handling and the complete request can take different amounts of time. A 404 does not identify the reason for failure.
 
 ---
 
@@ -366,16 +351,22 @@ The stored secret record is compact JSON:
 
 View consumption **MUST** be atomic: a conditional decrement that returns the remaining count and deletes the record at zero, in one transaction or one conditional write. All three reference providers, SQLite, DynamoDB, and Firestore, do this. A read-modify-write would let concurrent readers exceed the view limit.
 
-The server enforces TTL at read time, and the storage backend also expires records, because backend cleanup is asynchronous and can lag.
+The reference handler rejects a record with a positive `ttl` when `now.Unix() > ttl`. Equality passes this check. This is an admission check, not a deadline for completing a download. An expired read triggers a best-effort purge.
 
-Encrypted files are stored as raw ciphertext bytes in S3, GCS, or on the local filesystem, keyed by secret ID.
+Physical cleanup depends on the backend.
+
+- SQLite runs a periodic cleanup and attempts to remove associated files.
+- [DynamoDB TTL](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html) requires explicit configuration on the numeric `ttl` attribute. Removal is asynchronous.
+- [Firestore TTL](https://docs.cloud.google.com/firestore/native/docs/ttl) requires a timestamp value. The current provider stores integer seconds. A TTL policy on that field alone will not expire these documents.
+
+Encrypted files are separate objects in S3, GCS or the local filesystem. Deleting a database record does not itself remove a cloud object. Operators must account for orphaned objects, versions and backups separately.
 
 ### 9.1 Legacy records
 
 Older versions wrote records as URL-safe base64 instead of raw bytes. Readers tell them apart by sniffing, since records carry no version marker:
 
 - Payloads: a leading `{` means raw JSON, and anything else is base64. The base64 alphabet cannot produce `{`.
-- Files: the reader inspects the first 512 bytes. If every byte is in the URL-safe base64 alphabet, it decodes the stream, and otherwise treats it as raw. Random ciphertext staying inside that alphabet for 512 bytes has probability ≈ 2⁻²⁰⁰.
+- Files use a heuristic. For a nonempty file, the reader checks up to the first 512 bytes, or the entire file if shorter. If all inspected bytes are URL-safe base64 characters or `=`, it attempts legacy decoding. Otherwise it passes through raw bytes. A match is not proof of the format.
 
 New implementations **MUST** write the raw form. Reading the legacy form is only needed to migrate existing data.
 
@@ -389,7 +380,7 @@ The display passphrase **MAY** be appended to the share URL as a fragment:
 https://whisper.example.com/secret/aB3dE5fG7hJ9kL2m#p=<url-encoded passphrase>
 ```
 
-Browsers don't send fragments to the server, so they stay out of access logs and the `Referer` header. A client that consumes such a link **SHOULD** strip the fragment from the address bar with `history.replaceState` after reading it.
+Browsers [process fragments locally](https://developer.mozilla.org/en-US/docs/Web/URI/Reference/Fragment). The fragment is excluded from the HTTP request but can be read by scripts on the page or recorded by tools handling the full URL. A client that consumes such a link **SHOULD** strip the fragment from the address bar with `history.replaceState` after reading it.
 
 This mode collapses the two-channel design into one: the link alone is enough to read the secret. It **MUST** be opt-in per secret, never the default.
 
@@ -397,22 +388,23 @@ This mode collapses the two-channel design into one: the link alone is enough to
 
 ## 11. Conformance
 
-An implementation conforms if it reproduces every vector in [`crypto_vectors.json`](crypto_vectors.json). That file fixes:
+A compatible implementation **MUST** reproduce the published cases in [`crypto_vectors.json`](crypto_vectors.json). That file fixes:
 
 - the Argon2 parameters, as an explicit object;
 - three text vectors, for ASCII, empty, and non-BMP Unicode plaintext, each pinning `ciphertext` and `passwordHash` for a fixed passphrase, salt, nonce, and header;
 - one file vector, pinning `encryptedFile`, `encryptedMetadata` with its `metaNonce` prefix, and `passwordHash` over a 512-byte binary payload;
 - two display-passphrase vectors covering the 24-character split, one built from the punctuation end of the alphabet.
 
-Encryption is randomized, so the tests supply the fixed salt, nonce, and header rather than generating them. Implementations need an internal seam that accepts these values. The reference implementations expose it to tests only.
+These public fixtures check selected outputs, not the entire protocol. Some fixed KDF inputs intentionally differ from the production passphrase alphabet and length. The file vector encodes binary fields in padded URL-safe base64 for JSON storage. Decode `fileData` and `encryptedFile` to compare raw bytes. Never use fixture values as live secrets.
 
-Regenerate with:
+Run these commands from the repository root to verify the existing file without replacing it.
 
+```sh
+go test -count=1 ./pkg/client -run TestCryptoVectors
+cargo test --manifest-path wasm/Cargo.toml --locked --release --lib test_vector
 ```
-go test ./pkg/client -run TestCryptoVectors -update
-```
 
-Run the Rust side with `cd wasm && cargo test`.
+The Go SDK generates the reference outputs. Rust checks them separately. Only regenerate with `go test ./pkg/client -run TestCryptoVectors -update` for an intentional change, then review the diff and recheck both implementations.
 
 A conforming implementation **MUST** also:
 
@@ -428,14 +420,14 @@ A conforming implementation **MUST** also:
 
 Version 1 carries no version marker. There is no version byte, no suite identifier, and no algorithm agility. This document alone implies the KDF parameters and cipher, and a parser has no way to tell from a record that it is a format it doesn't understand.
 
-Every deployment is currently run by the format's author, so a format change can migrate all records forward at once. That stops working as soon as records exist that this project cannot migrate.
+A migration must account for existing ciphertext, clients on older versions and deployments outside the maintainers’ control.
 
 Any future format change **SHOULD** start by adding an explicit version discriminant with these properties:
 
 - a leading version byte on the record, parsed before anything else;
 - strict rejection of unrecognized versions, with no best-effort tolerance;
 - a suite identifier covering the KDF parameters and the AEAD together, so raising the Argon2 cost shows up in the record;
-- a canonical, non-extensible encoding. Schema formats built for tolerant evolution, such as Protobuf, let two encoders emit different bytes for the same message, and their unknown-field tolerance defeats a version discriminant. A fixed-layout header like `age` and PASETO use, or deterministic CBOR if structure is needed, fits.
+- an unambiguous encoding with explicit rules for unknown fields.
 
 Until then, only deployment context answers "which format is this?", and the sniffing in §9.1 exists for migration, not versioning.
 
@@ -447,7 +439,7 @@ The format does not provide:
 
 - Sender authentication. A secret carries no identity, and anyone holding the link and passphrase looks the same as the intended recipient.
 - Recipient targeting. There is no public key, no enrollment, and no directory. Encrypting to a specific person needs a different construction.
-- Forward secrecy or key rotation. A secret is single-use and short-lived, and its key exists for the life of the record.
+- Forward secrecy or key rotation. The display passphrase can still decrypt retained ciphertext after the server stops serving it.
 - Metadata privacy at the storage layer. The server operator sees record existence, ciphertext length, creation time, and access time.
 - Deniability or anonymity.
 

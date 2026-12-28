@@ -3,6 +3,7 @@ package local_test
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,12 +12,11 @@ import (
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
+	"github.com/nckslvrmn/whisper/internal/storage"
 	"github.com/nckslvrmn/whisper/internal/storage/provider/local"
-	"github.com/nckslvrmn/whisper/internal/storage/types"
-	"github.com/nckslvrmn/whisper/pkg/utils"
 )
 
-func newTestStore(t *testing.T) (types.SecretStore, string) {
+func newTestStore(t *testing.T) (storage.SecretStore, string) {
 	t.Helper()
 	dir := t.TempDir()
 	store, err := local.NewSQLiteStore(dir, nil)
@@ -102,7 +102,7 @@ func TestGetSecret_NotFound(t *testing.T) {
 	store, _ := newTestStore(t)
 
 	_, _, err := store.GetSecret(context.Background(), "doesnotexist1234")
-	if !errors.Is(err, types.ErrNotFound) {
+	if !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
 }
@@ -157,11 +157,11 @@ func TestConsumeView_DecrementsAndDeletesAtZero(t *testing.T) {
 		t.Fatalf("second consume: remaining = %d, err = %v", remaining, err)
 	}
 
-	if _, _, err := store.GetSecret(ctx, "consume123456789"); !errors.Is(err, types.ErrNotFound) {
+	if _, _, err := store.GetSecret(ctx, "consume123456789"); !errors.Is(err, storage.ErrNotFound) {
 		t.Errorf("secret should be deleted at zero, got err = %v", err)
 	}
 
-	if _, err := store.ConsumeView(ctx, "consume123456789"); !errors.Is(err, types.ErrNotFound) {
+	if _, err := store.ConsumeView(ctx, "consume123456789"); !errors.Is(err, storage.ErrNotFound) {
 		t.Errorf("exhausted consume: err = %v, want ErrNotFound", err)
 	}
 }
@@ -179,7 +179,7 @@ func TestConsumeView_Unlimited(t *testing.T) {
 		if err != nil {
 			t.Fatalf("consume %d: %v", i, err)
 		}
-		if remaining != types.UnlimitedViews {
+		if remaining != storage.UnlimitedViews {
 			t.Errorf("remaining = %d, want UnlimitedViews", remaining)
 		}
 	}
@@ -192,7 +192,7 @@ func TestConsumeView_Unlimited(t *testing.T) {
 func TestConsumeView_Missing(t *testing.T) {
 	store, _ := newTestStore(t)
 
-	if _, err := store.ConsumeView(context.Background(), "missing123456789"); !errors.Is(err, types.ErrNotFound) {
+	if _, err := store.ConsumeView(context.Background(), "missing123456789"); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
 }
@@ -202,13 +202,13 @@ func TestConsumeView_LegacyZeroMeansUnlimited(t *testing.T) {
 	store, dir := newTestStore(t)
 	ctx := context.Background()
 
-	seedLegacyRow(t, dir, "legacyzero123456", utils.B64E([]byte(`{"passwordHash":"abc"}`)), sql.NullInt64{Int64: 0, Valid: true}, sql.NullInt64{})
+	seedLegacyRow(t, dir, "legacyzero123456", base64.URLEncoding.EncodeToString([]byte(`{"passwordHash":"abc"}`)), sql.NullInt64{Int64: 0, Valid: true}, sql.NullInt64{})
 
 	remaining, err := store.ConsumeView(ctx, "legacyzero123456")
 	if err != nil {
 		t.Fatalf("ConsumeView: %v", err)
 	}
-	if remaining != types.UnlimitedViews {
+	if remaining != storage.UnlimitedViews {
 		t.Errorf("remaining = %d, want UnlimitedViews", remaining)
 	}
 }
@@ -219,7 +219,7 @@ func TestGetSecret_LegacyBase64Payload(t *testing.T) {
 
 	payload := []byte(`{"passwordHash":"abc","viewCount":3,"ttl":123}`)
 	ttl := time.Now().Add(time.Hour).Unix()
-	seedLegacyRow(t, dir, "legacyblob123456", utils.B64E(payload), sql.NullInt64{Int64: 3, Valid: true}, sql.NullInt64{Int64: ttl, Valid: true})
+	seedLegacyRow(t, dir, "legacyblob123456", base64.URLEncoding.EncodeToString(payload), sql.NullInt64{Int64: 3, Valid: true}, sql.NullInt64{Int64: ttl, Valid: true})
 
 	got, gotTTL, err := store.GetSecret(context.Background(), "legacyblob123456")
 	if err != nil {
@@ -259,7 +259,7 @@ func TestConsumeView_ConcurrentSingleView(t *testing.T) {
 			switch {
 			case err == nil && remaining == 0:
 				successes++
-			case errors.Is(err, types.ErrNotFound):
+			case errors.Is(err, storage.ErrNotFound):
 				notFound++
 			default:
 				t.Errorf("unexpected result: remaining = %d, err = %v", remaining, err)
@@ -291,7 +291,7 @@ func TestDeleteSecret_Success(t *testing.T) {
 		t.Fatalf("DeleteSecret: %v", err)
 	}
 
-	if _, _, err := store.GetSecret(ctx, "deletesecret1234"); !errors.Is(err, types.ErrNotFound) {
+	if _, _, err := store.GetSecret(ctx, "deletesecret1234"); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatal("secret should not exist after deletion")
 	}
 }

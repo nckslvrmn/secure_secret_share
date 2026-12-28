@@ -7,8 +7,7 @@ import (
 	"io"
 
 	"cloud.google.com/go/storage"
-	"github.com/nckslvrmn/whisper/internal/config"
-	storagetypes "github.com/nckslvrmn/whisper/internal/storage/types"
+	whisperstorage "github.com/nckslvrmn/whisper/internal/storage"
 	"google.golang.org/api/option"
 )
 
@@ -51,17 +50,17 @@ type GCSStore struct {
 	bucket BucketHandleInterface
 }
 
-func NewGCSStore() storagetypes.FileStore {
+func NewGCSStore(bucket string) (whisperstorage.FileStore, error) {
 	ctx := context.Background()
 	client, err := storage.NewClient(ctx, option.WithScopes(storage.ScopeReadWrite))
 	if err != nil {
-		panic(fmt.Errorf("failed to create GCS client: %v", err))
+		return nil, fmt.Errorf("failed to create GCS client: %w", err)
 	}
 
 	return &GCSStore{
 		client: client,
-		bucket: &bucketHandleWrapper{bucket: client.Bucket(config.GCSBucket)},
-	}
+		bucket: &bucketHandleWrapper{bucket: client.Bucket(bucket)},
+	}, nil
 }
 
 func (g *GCSStore) StoreEncryptedFile(ctx context.Context, id string, r io.Reader) error {
@@ -83,12 +82,12 @@ func (g *GCSStore) GetEncryptedFile(ctx context.Context, id string) (io.ReadClos
 	reader, err := g.bucket.Object(id + ".enc").NewReader(ctx)
 	if err != nil {
 		if errors.Is(err, storage.ErrObjectNotExist) {
-			return nil, storagetypes.ErrNotFound
+			return nil, whisperstorage.ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to read encrypted file from GCS: %w", err)
 	}
 
-	return storagetypes.DecodeStoredFile(reader)
+	return whisperstorage.DecodeStoredFile(reader)
 }
 
 func (g *GCSStore) DeleteEncryptedFile(ctx context.Context, id string) error {

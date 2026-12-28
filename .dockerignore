@@ -11,6 +11,7 @@ dist
 bin
 tmp
 whisper
+whisper-client
 wasm/target
 web/static/crypto.js
 web/static/crypto_bg.wasm

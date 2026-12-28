@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	storagetypes "github.com/nckslvrmn/whisper/internal/storage/types"
+	"github.com/nckslvrmn/whisper/internal/storage"
 )
 
 func isValidSecretId(secretId string) bool {
@@ -23,7 +23,7 @@ type LocalFileStore struct {
 	dataDir string
 }
 
-func NewLocalFileStore(dataDir string) storagetypes.FileStore {
+func NewLocalFileStore(dataDir string) storage.FileStore {
 	filesDir := filepath.Join(dataDir, "files")
 
 	if err := os.MkdirAll(filesDir, 0755); err != nil {
@@ -66,12 +66,12 @@ func (l *LocalFileStore) GetEncryptedFile(ctx context.Context, id string) (io.Re
 	f, err := os.Open(filepath.Join(l.dataDir, id))
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, storagetypes.ErrNotFound
+			return nil, storage.ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to read encrypted file: %w", err)
 	}
 
-	return storagetypes.DecodeStoredFile(f)
+	return storage.DecodeStoredFile(f)
 }
 
 func (l *LocalFileStore) DeleteEncryptedFile(ctx context.Context, id string) error {

@@ -3,13 +3,13 @@ package gcp
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"testing"
 
 	"cloud.google.com/go/storage"
-	storagetypes "github.com/nckslvrmn/whisper/internal/storage/types"
-	"github.com/nckslvrmn/whisper/pkg/utils"
+	whisperstorage "github.com/nckslvrmn/whisper/internal/storage"
 )
 
 type fakeBucket struct {
@@ -104,7 +104,7 @@ func TestGCS_Get_LegacyBase64Object(t *testing.T) {
 	store, bucket := newTestGCSStore(t)
 
 	want := bytes.Repeat([]byte{0x09, 0x08, 0xF7}, 400)
-	bucket.objects["legacyfile123456.enc"] = []byte(utils.B64E(want))
+	bucket.objects["legacyfile123456.enc"] = []byte(base64.URLEncoding.EncodeToString(want))
 
 	got, err := readAll(t, store, "legacyfile123456")
 	if err != nil {
@@ -118,7 +118,7 @@ func TestGCS_Get_LegacyBase64Object(t *testing.T) {
 func TestGCS_Get_NotFound(t *testing.T) {
 	store, _ := newTestGCSStore(t)
 
-	if _, err := readAll(t, store, "missing123456789"); !errors.Is(err, storagetypes.ErrNotFound) {
+	if _, err := readAll(t, store, "missing123456789"); !errors.Is(err, whisperstorage.ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
 }
@@ -128,7 +128,7 @@ func TestGCS_Get_OtherErrorIsWrapped(t *testing.T) {
 	bucket.failGet = errors.New("permission denied")
 
 	_, err := readAll(t, store, "abcdefghijklmnop")
-	if err == nil || errors.Is(err, storagetypes.ErrNotFound) {
+	if err == nil || errors.Is(err, whisperstorage.ErrNotFound) {
 		t.Fatalf("err = %v, want a wrapped transport error", err)
 	}
 }

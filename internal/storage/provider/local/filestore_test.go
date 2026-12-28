@@ -3,29 +3,29 @@ package local_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/nckslvrmn/whisper/internal/storage"
 	"github.com/nckslvrmn/whisper/internal/storage/provider/local"
-	"github.com/nckslvrmn/whisper/internal/storage/types"
-	"github.com/nckslvrmn/whisper/pkg/utils"
 )
 
-func newTestFileStore(t *testing.T) (types.FileStore, string) {
+func newTestFileStore(t *testing.T) (storage.FileStore, string) {
 	t.Helper()
 	dir := t.TempDir()
 	return local.NewLocalFileStore(dir), dir
 }
 
-func storeBytes(t *testing.T, store types.FileStore, id string, data []byte) error {
+func storeBytes(t *testing.T, store storage.FileStore, id string, data []byte) error {
 	t.Helper()
 	return store.StoreEncryptedFile(context.Background(), id, bytes.NewReader(data))
 }
 
-func readFile(t *testing.T, store types.FileStore, id string) ([]byte, error) {
+func readFile(t *testing.T, store storage.FileStore, id string) ([]byte, error) {
 	t.Helper()
 	rc, err := store.GetEncryptedFile(context.Background(), id)
 	if err != nil {
@@ -77,7 +77,7 @@ func TestFileStore_LegacyBase64File(t *testing.T) {
 
 	want := bytes.Repeat([]byte{0x01, 0x02, 0x03, 0xFE}, 300)
 	path := filepath.Join(dir, "files", "legacyfile123456")
-	if err := os.WriteFile(path, []byte(utils.B64E(want)), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(base64.URLEncoding.EncodeToString(want)), 0644); err != nil {
 		t.Fatalf("write legacy file: %v", err)
 	}
 
@@ -94,7 +94,7 @@ func TestFileStore_Get_NotFound(t *testing.T) {
 	store, _ := newTestFileStore(t)
 
 	_, err := readFile(t, store, "doesnotexist1234")
-	if !errors.Is(err, types.ErrNotFound) {
+	if !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
 }
@@ -124,7 +124,7 @@ func TestFileStore_DeleteEncryptedFile(t *testing.T) {
 		t.Fatalf("DeleteEncryptedFile: %v", err)
 	}
 
-	if _, err := readFile(t, store, "deletable1234567"); !errors.Is(err, types.ErrNotFound) {
+	if _, err := readFile(t, store, "deletable1234567"); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatal("file should not exist after deletion")
 	}
 }

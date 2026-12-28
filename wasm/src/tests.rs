@@ -1,4 +1,6 @@
-use super::*;
+use crate::bindings::sanitize_view_count;
+use crate::crypto::*;
+use crate::encoding::*;
 
 // ── b64e / b64d ──────────────────────────────────────────────────────────
 
@@ -345,7 +347,7 @@ fn test_display_passphrase_can_be_split_to_recover_salt() {
     let salt_b64 = b64e(&salt_bytes);
     assert_eq!(salt_b64.len(), SALT_B64_LEN);
 
-    let display_passphrase = format!("{}{}", salt_b64, passphrase_part);
+    let display_passphrase = display_passphrase(&salt_bytes, passphrase_part);
 
     // Simulating what JS does: split at SALT_B64_LEN
     let (recovered_salt_b64, recovered_passphrase) = display_passphrase.split_at(SALT_B64_LEN);
@@ -450,8 +452,8 @@ fn test_file_and_text_use_independent_nonces() {
     let salt = make_salt();
     let header = make_header();
 
-    let ct1 = xchacha_encrypt(pass, &vec![0u8; NONCE_SIZE], &salt, &header, data).unwrap();
-    let ct2 = xchacha_encrypt(pass, &vec![1u8; NONCE_SIZE], &salt, &header, data).unwrap();
+    let ct1 = xchacha_encrypt(pass, &[0u8; NONCE_SIZE], &salt, &header, data).unwrap();
+    let ct2 = xchacha_encrypt(pass, &[1u8; NONCE_SIZE], &salt, &header, data).unwrap();
     assert_ne!(
         ct1, ct2,
         "different nonces must produce different ciphertext"
@@ -464,7 +466,7 @@ fn test_file_and_text_use_independent_nonces() {
 // drift between the two protocol implementations fails one of the two suites.
 // Regenerate with: go test ./pkg/client -run TestCryptoVectors -update
 
-const VECTORS_JSON: &str = include_str!("../../crypto_vectors.json");
+const VECTORS_JSON: &str = include_str!("../../docs/crypto_vectors.json");
 
 fn vectors() -> serde_json::Value {
     serde_json::from_str(VECTORS_JSON).expect("crypto_vectors.json is not valid JSON")
@@ -612,4 +614,27 @@ fn test_vectors_display_passphrase_split() {
         assert_eq!(passphrase, field(case, "passphrase"));
         assert_eq!(b64d(salt_b64).unwrap().len(), SALT_SIZE);
     }
+}
+
+#[test]
+fn test_file_wire_roundtrip() {
+    let bytes = [0, 255, 42];
+    let (original, payload) = Secret::encrypt(&bytes).unwrap();
+    let metadata = original
+        .encrypt_metadata("test.bin", "application/octet-stream")
+        .unwrap();
+    let display = display_passphrase(&original.salt, &original.passphrase);
+    let (salt, pass) = display.split_at(SALT_B64_LEN);
+    let received = decode_secret(
+        pass.to_owned(),
+        &b64e(&original.nonce),
+        salt,
+        &b64e(&original.header),
+    )
+    .unwrap();
+    assert_eq!(received.decrypt(&payload).unwrap(), bytes);
+    assert_eq!(
+        received.decrypt_metadata(&metadata).unwrap(),
+        ("test.bin".to_owned(), "application/octet-stream".to_owned())
+    );
 }

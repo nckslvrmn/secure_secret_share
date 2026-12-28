@@ -8,7 +8,6 @@ import (
 	"time"
 
 	echo "github.com/labstack/echo/v5"
-	"github.com/nckslvrmn/whisper/internal/config"
 )
 
 // futureTTL returns a Unix timestamp 24 hours from now.
@@ -40,13 +39,13 @@ func encryptBody(t *testing.T, extra map[string]any) string {
 // --- EncryptString ---
 
 func TestEncryptString_Success_AdvancedOff(t *testing.T) {
-	setupMockStores()
-	config.AdvancedFeatures = false
+	h, _, _ := setupMockStores()
+	h.cfg.AdvancedFeatures = false
 
 	body := encryptBody(t, map[string]any{"viewCount": 3, "ttl": futureTTL()})
 
 	c, rec := newEchoContext(body)
-	if err := EncryptString(c); err != nil {
+	if err := h.EncryptString(c); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -63,11 +62,10 @@ func TestEncryptString_Success_AdvancedOff(t *testing.T) {
 }
 
 func TestEncryptString_Success_AdvancedOn(t *testing.T) {
-	setupMockStores()
-	config.AdvancedFeatures = true
+	h, _, _ := setupMockStores()
 
 	c, rec := newEchoContext(encryptBody(t, nil))
-	if err := EncryptString(c); err != nil {
+	if err := h.EncryptString(c); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if rec.Code != http.StatusOK {
@@ -76,12 +74,12 @@ func TestEncryptString_Success_AdvancedOn(t *testing.T) {
 }
 
 func TestEncryptString_StoredPayloadHasNoViewCountOrTTL(t *testing.T) {
-	ss, _ := setupMockStores()
-	config.AdvancedFeatures = false
+	h, ss, _ := setupMockStores()
+	h.cfg.AdvancedFeatures = false
 
 	ttl := futureTTL()
 	c, rec := newEchoContext(encryptBody(t, map[string]any{"viewCount": 4, "ttl": ttl}))
-	if err := EncryptString(c); err != nil {
+	if err := h.EncryptString(c); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -112,24 +110,23 @@ func TestEncryptString_StoredPayloadHasNoViewCountOrTTL(t *testing.T) {
 }
 
 func TestEncryptString_AdvancedOff_MissingTTL(t *testing.T) {
-	setupMockStores()
-	config.AdvancedFeatures = false
+	h, _, _ := setupMockStores()
+	h.cfg.AdvancedFeatures = false
 
 	c, _ := newEchoContext(encryptBody(t, map[string]any{"viewCount": 3}))
-	assertHTTPError(t, EncryptString(c), http.StatusBadRequest)
+	assertHTTPError(t, h.EncryptString(c), http.StatusBadRequest)
 }
 
 func TestEncryptString_AdvancedOff_MissingViewCount(t *testing.T) {
-	setupMockStores()
-	config.AdvancedFeatures = false
+	h, _, _ := setupMockStores()
+	h.cfg.AdvancedFeatures = false
 
 	c, _ := newEchoContext(encryptBody(t, map[string]any{"ttl": futureTTL()}))
-	assertHTTPError(t, EncryptString(c), http.StatusBadRequest)
+	assertHTTPError(t, h.EncryptString(c), http.StatusBadRequest)
 }
 
 func TestEncryptString_ValidationFailsBeforeStorage(t *testing.T) {
-	ss, _ := setupMockStores()
-	config.AdvancedFeatures = true
+	h, ss, _ := setupMockStores()
 
 	cases := map[string]string{
 		"missing password hash": `{"encryptedData":"dGVzdA==","nonce":"bm9uY2U=","header":"aGVhZGVy"}`,
@@ -142,13 +139,13 @@ func TestEncryptString_ValidationFailsBeforeStorage(t *testing.T) {
 		"view count too high":   encryptBody(t, map[string]any{"viewCount": 11}),
 		"view count negative":   encryptBody(t, map[string]any{"viewCount": -1}),
 		"invalid json":          "{invalid json",
-		"text too large":        encryptBody(t, map[string]any{"encryptedData": strings.Repeat("x", MaxTextSize()+1)}),
+		"text too large":        encryptBody(t, map[string]any{"encryptedData": strings.Repeat("x", h.cfg.MaxTextSizeMB*1024*1024+1)}),
 	}
 
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
 			c, _ := newEchoContext(body)
-			assertHTTPError(t, EncryptString(c), http.StatusBadRequest)
+			assertHTTPError(t, h.EncryptString(c), http.StatusBadRequest)
 			if ss.called("store") {
 				t.Error("storage was written despite a validation failure")
 			}
@@ -157,11 +154,10 @@ func TestEncryptString_ValidationFailsBeforeStorage(t *testing.T) {
 }
 
 func TestEncryptString_ViewCount_Zero_Unlimited(t *testing.T) {
-	setupMockStores()
-	config.AdvancedFeatures = true
+	h, _, _ := setupMockStores()
 
 	c, rec := newEchoContext(encryptBody(t, map[string]any{"viewCount": 0, "ttl": futureTTL()}))
-	if err := EncryptString(c); err != nil {
+	if err := h.EncryptString(c); err != nil {
 		t.Fatalf("unexpected error for viewCount=0: %v", err)
 	}
 	if rec.Code != http.StatusOK {
@@ -170,25 +166,23 @@ func TestEncryptString_ViewCount_Zero_Unlimited(t *testing.T) {
 }
 
 func TestEncryptString_StoreError_Returns500(t *testing.T) {
-	ss, _ := setupMockStores()
+	h, ss, _ := setupMockStores()
 	ss.failOp = "store"
-	config.AdvancedFeatures = true
 
 	c, _ := newEchoContext(encryptBody(t, nil))
-	assertHTTPError(t, EncryptString(c), http.StatusInternalServerError)
+	assertHTTPError(t, h.EncryptString(c), http.StatusInternalServerError)
 }
 
 // --- EncryptFile ---
 
 func TestEncryptFile_Success(t *testing.T) {
-	ss, fs := setupMockStores()
-	config.AdvancedFeatures = true
+	h, ss, fs := setupMockStores()
 
 	c, rec := newMultipartContext([][2]string{
 		{"payload", filePayloadJSON(nil)},
 		{"file", "rawciphertextbytes"},
 	})
-	if err := EncryptFile(c); err != nil {
+	if err := h.EncryptFile(c); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if rec.Code != http.StatusOK {
@@ -212,15 +206,14 @@ func TestEncryptFile_Success(t *testing.T) {
 }
 
 func TestEncryptFile_RecordStoreFailure_DeletesFile(t *testing.T) {
-	ss, fs := setupMockStores()
+	h, ss, fs := setupMockStores()
 	ss.failOp = "store"
-	config.AdvancedFeatures = true
 
 	c, _ := newMultipartContext([][2]string{
 		{"payload", filePayloadJSON(nil)},
 		{"file", "rawciphertextbytes"},
 	})
-	assertHTTPError(t, EncryptFile(c), http.StatusInternalServerError)
+	assertHTTPError(t, h.EncryptFile(c), http.StatusInternalServerError)
 
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
@@ -230,8 +223,6 @@ func TestEncryptFile_RecordStoreFailure_DeletesFile(t *testing.T) {
 }
 
 func TestEncryptFile_MalformedUploads(t *testing.T) {
-	config.AdvancedFeatures = true
-
 	cases := map[string][][2]string{
 		"missing payload part":  {{"file", "data"}},
 		"parts out of order":    {{"file", "data"}, {"payload", filePayloadJSON(nil)}},
@@ -246,9 +237,9 @@ func TestEncryptFile_MalformedUploads(t *testing.T) {
 
 	for name, parts := range cases {
 		t.Run(name, func(t *testing.T) {
-			ss, fs := setupMockStores()
+			h, ss, fs := setupMockStores()
 			c, _ := newMultipartContext(parts)
-			assertHTTPError(t, EncryptFile(c), http.StatusBadRequest)
+			assertHTTPError(t, h.EncryptFile(c), http.StatusBadRequest)
 
 			if ss.called("store") {
 				t.Error("secret record written for a rejected upload")
@@ -263,26 +254,20 @@ func TestEncryptFile_MalformedUploads(t *testing.T) {
 }
 
 func TestEncryptFile_NotMultipart(t *testing.T) {
-	setupMockStores()
-	config.AdvancedFeatures = true
+	h, _, _ := setupMockStores()
 
 	c, _ := newEchoContext(`{"passwordHash":"` + validHash + `"}`)
-	assertHTTPError(t, EncryptFile(c), http.StatusBadRequest)
+	assertHTTPError(t, h.EncryptFile(c), http.StatusBadRequest)
 }
 
 func TestEncryptFile_OversizedFilePart(t *testing.T) {
-	_, fs := setupMockStores()
-	config.AdvancedFeatures = true
-
-	orig := config.MaxFileSizeMB
-	config.MaxFileSizeMB = 1
-	defer func() { config.MaxFileSizeMB = orig }()
+	h, _, fs := setupMockStores()
 
 	c, _ := newMultipartContext([][2]string{
 		{"payload", filePayloadJSON(nil)},
-		{"file", strings.Repeat("x", MaxFileSize()+1)},
+		{"file", strings.Repeat("x", h.cfg.MaxFileSizeMB*1024*1024+1)},
 	})
-	assertHTTPError(t, EncryptFile(c), http.StatusBadRequest)
+	assertHTTPError(t, h.EncryptFile(c), http.StatusBadRequest)
 
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
@@ -292,26 +277,24 @@ func TestEncryptFile_OversizedFilePart(t *testing.T) {
 }
 
 func TestEncryptFile_AdvancedOff_RequiresLimits(t *testing.T) {
-	setupMockStores()
-	config.AdvancedFeatures = false
-	defer func() { config.AdvancedFeatures = true }()
+	h, _, _ := setupMockStores()
+	h.cfg.AdvancedFeatures = false
 
 	c, _ := newMultipartContext([][2]string{
 		{"payload", filePayloadJSON(nil)},
 		{"file", "data"},
 	})
-	assertHTTPError(t, EncryptFile(c), http.StatusBadRequest)
+	assertHTTPError(t, h.EncryptFile(c), http.StatusBadRequest)
 }
 
 func TestEncryptFile_StoredPayloadIsFile(t *testing.T) {
-	ss, _ := setupMockStores()
-	config.AdvancedFeatures = true
+	h, ss, _ := setupMockStores()
 
 	c, rec := newMultipartContext([][2]string{
 		{"payload", filePayloadJSON(nil)},
 		{"file", "data"},
 	})
-	if err := EncryptFile(c); err != nil {
+	if err := h.EncryptFile(c); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 

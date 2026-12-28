@@ -14,8 +14,8 @@ import (
 	"sync"
 
 	echo "github.com/labstack/echo/v5"
+	"github.com/nckslvrmn/whisper/internal/config"
 	"github.com/nckslvrmn/whisper/internal/storage"
-	"github.com/nckslvrmn/whisper/internal/storage/types"
 )
 
 // validHash is a 64-char lowercase hex string accepted by validatePasswordHash.
@@ -79,7 +79,7 @@ func (m *mockSecretStore) GetSecret(ctx context.Context, id string) ([]byte, *in
 	}
 	s, ok := m.secrets[id]
 	if !ok {
-		return nil, nil, types.ErrNotFound
+		return nil, nil, storage.ErrNotFound
 	}
 	return s.payload, s.ttl, nil
 }
@@ -92,10 +92,10 @@ func (m *mockSecretStore) ConsumeView(ctx context.Context, id string) (int, erro
 	}
 	s, ok := m.secrets[id]
 	if !ok {
-		return 0, types.ErrNotFound
+		return 0, storage.ErrNotFound
 	}
 	if s.viewCount == nil || *s.viewCount == 0 {
-		return types.UnlimitedViews, nil
+		return storage.UnlimitedViews, nil
 	}
 	remaining := *s.viewCount - 1
 	if remaining == 0 {
@@ -168,7 +168,7 @@ func (m *mockFileStore) GetEncryptedFile(ctx context.Context, id string) (io.Rea
 	}
 	data, ok := m.files[id]
 	if !ok {
-		return nil, types.ErrNotFound
+		return nil, storage.ErrNotFound
 	}
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
@@ -186,13 +186,10 @@ func (m *mockFileStore) DeleteEncryptedFile(ctx context.Context, id string) erro
 
 // --- helpers ---
 
-// setupMockStores injects fresh mock stores and returns them for assertions.
-func setupMockStores() (*mockSecretStore, *mockFileStore) {
-	ss := newMockSecretStore()
-	fs := newMockFileStore()
-	storage.SetSecretStore(ss)
-	storage.SetFileStore(fs)
-	return ss, fs
+func setupMockStores() (*Handler, *mockSecretStore, *mockFileStore) {
+	ss, fs := newMockSecretStore(), newMockFileStore()
+	h := New(config.App{AdvancedFeatures: true, MaxFileSizeMB: 1, MaxTextSizeMB: 1}, storage.Stores{Secrets: ss, Files: fs})
+	return h, ss, fs
 }
 
 // newEchoContext creates a test Echo POST context with a JSON body.

@@ -7,13 +7,11 @@ import (
 	"io"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	tmtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
-	"github.com/nckslvrmn/whisper/internal/config"
-	storagetypes "github.com/nckslvrmn/whisper/internal/storage/types"
+	"github.com/nckslvrmn/whisper/internal/storage"
 )
 
 type S3API interface {
@@ -22,12 +20,13 @@ type S3API interface {
 }
 
 type S3Store struct {
+	bucket string
 	client S3API
 }
 
-func NewS3Store() storagetypes.FileStore {
-	cfg, _ := awsconfig.LoadDefaultConfig(context.Background(), awsconfig.WithRegion(config.AWSRegion))
+func NewS3Store(cfg aws.Config, bucket string) storage.FileStore {
 	return &S3Store{
+		bucket: bucket,
 		client: s3.NewFromConfig(cfg),
 	}
 }
@@ -40,7 +39,7 @@ func (s *S3Store) StoreEncryptedFile(ctx context.Context, id string, r io.Reader
 	// The transfer manager streams in parts, so the body length does not need
 	// to be known up front and the whole file never lands in memory.
 	_, err := transfermanager.New(s.client).UploadObject(ctx, &transfermanager.UploadObjectInput{
-		Bucket:               aws.String(config.S3Bucket),
+		Bucket:               aws.String(s.bucket),
 		Key:                  objectKey(id),
 		Body:                 r,
 		ACL:                  tmtypes.ObjectCannedACLPrivate,
@@ -55,22 +54,22 @@ func (s *S3Store) StoreEncryptedFile(ctx context.Context, id string, r io.Reader
 
 func (s *S3Store) GetEncryptedFile(ctx context.Context, id string) (io.ReadCloser, error) {
 	out, err := s.client.GetObject(ctx, &s3.GetObjectInput{
-		Bucket: aws.String(config.S3Bucket),
+		Bucket: aws.String(s.bucket),
 		Key:    objectKey(id),
 	})
 	if err != nil {
 		if isS3NotFound(err) {
-			return nil, storagetypes.ErrNotFound
+			return nil, storage.ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to download secret file from S3: %w", err)
 	}
 
-	return storagetypes.DecodeStoredFile(out.Body)
+	return storage.DecodeStoredFile(out.Body)
 }
 
 func (s *S3Store) DeleteEncryptedFile(ctx context.Context, id string) error {
 	_, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{
-		Bucket: aws.String(config.S3Bucket),
+		Bucket: aws.String(s.bucket),
 		Key:    objectKey(id),
 	})
 	if err != nil {

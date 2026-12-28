@@ -1,8 +1,8 @@
 # Whisper
 
-> End-to-end encrypted secret sharing with WebAssembly-powered client-side encryption. Share sensitive info with a true zero-knowledge architecture, so your secrets are encrypted in your browser before they ever leave your device.
+> Share encrypted text and files through the browser, Go CLI or SDK. Clients encrypt locally and the server enforces view limits and expiry.
 
-[![Go Version](https://img.shields.io/badge/go-%3E%3D1.23-00ADD8?logo=go)](https://go.dev/)
+[![Go Version](https://img.shields.io/badge/go-%3E%3D1.27.5-00ADD8?logo=go)](https://go.dev/)
 [![License](https://img.shields.io/github/license/nckslvrmn/whisper)](LICENSE)
 [![Security](https://img.shields.io/badge/encryption-XChaCha20--Poly1305-green?logo=shield)](https://en.wikipedia.org/wiki/ChaCha20-Poly1305)
 [![KDF](https://img.shields.io/badge/KDF-Argon2id-blue)](https://en.wikipedia.org/wiki/Argon2)
@@ -10,16 +10,33 @@
 
 ## Features
 
-- **True end-to-end encryption.** All encryption and decryption happens in your browser via a Rust-compiled WebAssembly module.
-- **XChaCha20-Poly1305.** Authenticated encryption with 192-bit nonces, so there's no nonce-reuse risk.
+- **Client-side encryption.** The browser uses Rust compiled to WebAssembly. The CLI uses the Go SDK.
+- **XChaCha20-Poly1305.** Each payload uses a fresh random 192-bit nonce.
 - **Argon2id + HKDF key splitting.** A memory-hard KDF with separate encryption and authentication keys derived via HKDF-SHA256.
-- **Salt-in-passphrase architecture.** The Argon2 salt is embedded in the display passphrase and never stored or transmitted to the server, so the server cannot mount an offline brute-force attack even if it's compromised.
-- **Self-destructing secrets.** Configurable view limits and TTL expiry.
-- **Text and file support.** Share passwords, API keys, documents, or any sensitive file. The default limit is 256 MB, configurable via `MAX_FILE_SIZE_MB`. Files stream as raw ciphertext in both directions, so the limit is the real file size and server memory does not scale with it.
+- **Salt-in-passphrase architecture.** The client embeds a fresh salt in the display passphrase and omits it from API payloads.
+- **Access limits.** Senders can specify how many times a secret can be retrieved and when access expires.
+- **Text and file support.** The server streams encrypted file bytes. The default 256 MiB request limit includes encryption and multipart overhead.
 - **Multi-storage backend.** AWS (DynamoDB + S3), Google Cloud (Firestore + GCS), or local SQLite + filesystem.
-- **Zero server trust.** The server stores only ciphertext, nonce, header, and a 64-hex-char HKDF-derived auth key. Plaintext and encryption keys never leave the browser.
+- **Separate keys.** The server receives a retrieval credential. The encryption key stays with the client. Browser users trust the server to deliver the intended client code.
 - **Off-thread crypto.** Argon2id and XChaCha20 run in a module Web Worker, so the UI stays responsive during key derivation.
-- **Hardened CSP.** No `unsafe-inline` for scripts, WASM permitted via `wasm-unsafe-eval` only, and SRI hashes on all CDN resources. Inline styles are still allowed (`style-src 'unsafe-inline'`).
+- **Browser controls.** The content security policy restricts script sources. Bootstrap and Font Awesome references include integrity hashes.
+
+## Security & Independent Verification
+
+- The [protocol specification](docs/SPEC.md) defines key derivation, encryption and the wire format for text and files.
+- The [threat model](docs/THREAT_MODEL.md) describes which attacks Whisper addresses and where its guarantees end.
+- The [cryptographic vectors](docs/crypto_vectors.json) provide fixed inputs and expected outputs so you can check an independent implementation against the published format.
+
+To check the Go SDK and Rust module against the same vectors, run these commands from the repository root. Neither requires a running server.
+
+```sh
+go test -count=1 ./pkg/client -run TestCryptoVectors
+cargo test --manifest-path wasm/Cargo.toml --locked --release --lib test_vector
+```
+
+Passing these checks demonstrates agreement on the published cases. It does not establish the security of the entire system.
+
+**Browser limitation.** The forms currently rely on JavaScript to prevent native submission. Before initialization completes or if scripts fail to run, text or a passphrase can enter a request URL. See [browser code delivery and initialization](docs/THREAT_MODEL.md#t5-malicious-or-compromised-server-code-delivery). A separately verified CLI or SDK avoids this browser dependency.
 
 ## Quick Start
 
@@ -33,13 +50,18 @@ docker compose up -d
 
 ### Build from Source
 
-Prerequisites: Go >= 1.23, the Rust toolchain with the `wasm32-unknown-unknown` target, and `wasm-bindgen-cli` 0.2.126. `wasm-opt` (binaryen) and `brotli` are optional and used to shrink and precompress the WASM artifact if they're present.
+The CLI needs Go 1.27.5 or later. The server also needs a C compiler for SQLite. To build the browser module, install Rust with the `wasm32-unknown-unknown` target and `wasm-bindgen-cli` 0.2.131. `wasm-opt` (binaryen) and `brotli` are optional and used to shrink and precompress the WASM artifact if they're present.
 
 ```bash
 git clone https://github.com/nckslvrmn/whisper.git
 cd whisper
 
+# Build the standalone CLI
+make client
+
 # Build the Rust WASM crypto module
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.131 --locked
 make wasm
 
 # Build the Go server
@@ -49,7 +71,7 @@ make server
 docker build -t whisper .
 ```
 
-`make wasm` builds the crate with `cargo build --release --target wasm32-unknown-unknown`, runs `wasm-bindgen --target web --force-enable-abort-handler` to generate `crypto.js` and `crypto_bg.wasm` into `web/static/`, then optionally optimizes with `wasm-opt --enable-exception-handling` and precompresses with `gzip` and `brotli`. The Dockerfile pins `wasm-bindgen-cli` at 0.2.126 for reproducibility.
+`make wasm` builds the crate with `cargo build --locked --release --target wasm32-unknown-unknown`, runs `wasm-bindgen --target web --force-enable-abort-handler` to generate `crypto.js` and `crypto_bg.wasm` into `web/static/`, then optionally optimizes with `wasm-opt --enable-exception-handling` and precompresses with `gzip` and `brotli`. The Dockerfile pins `wasm-bindgen-cli` at 0.2.131 for reproducibility.
 
 ## Configuration
 
@@ -61,7 +83,7 @@ docker build -t whisper .
 |----------|:--------:|-------------|
 | `PROJECT_NAME` | No | Display name in the UI (default: `Whisper`) |
 | `PORT` | No | HTTP listen port (default: `8081`) |
-| `ADVANCED_FEATURES` | No | Enable user-configurable view count and TTL in the UI (default: `false`). When disabled, `viewCount` and `ttl` are required on every request |
+| `ADVANCED_FEATURES` | No | Enable user-configurable view count and TTL in the UI (default: `false`). When disabled, `viewCount` and `ttl` are required on every upload |
 | `MAX_FILE_SIZE_MB` | No | Max encrypted file size and HTTP body limit, in MB (default: `256`) |
 | `MAX_TEXT_SIZE_MB` | No | Max encrypted text payload, in MB (default: `1`) |
 
@@ -125,11 +147,9 @@ Required roles: `roles/datastore.user`, `roles/storage.objectAdmin`.
 
 ## Cryptographic Design
 
-Two companion documents go deeper than this section: [SPEC.md](SPEC.md) is the normative wire and crypto format — enough to write an interoperable implementation — and [THREAT_MODEL.md](THREAT_MODEL.md) covers the adversaries Whisper does and does not defend against.
-
 ### WASM Module (Rust)
 
-The crypto module lives in `wasm/src/lib.rs` and is compiled to WASM via `wasm-bindgen`. It exports five functions to JavaScript, all called from `web/static/worker.js` rather than the main thread:
+The Rust crate separates [cryptography](wasm/src/crypto.rs), [wire encoding](wasm/src/encoding.rs) and [browser bindings](wasm/src/bindings.rs). The web worker in `web/static/worker.js` calls five exported functions.
 
 | Export | Purpose |
 |--------|---------|
@@ -145,7 +165,7 @@ The crypto module lives in `wasm/src/lib.rs` and is compiled to WASM via `wasm-b
 passphrase (32 random chars)
     │
     ▼
-Argon2id(passphrase, salt, m=64MB, t=2, p=1) ──► root_key (32 bytes)
+Argon2id(passphrase, salt, m=64MiB, t=2, p=1) ──► root_key (32 bytes)
     │
     ▼
 HKDF-SHA256(root_key, salt)
@@ -153,18 +173,18 @@ HKDF-SHA256(root_key, salt)
     └──► auth_key (label "whisper-auth-v1")          hex-encoded and stored as passwordHash
 ```
 
-**Why two keys?** The original Go implementation derived one key from scrypt and used it for both encryption *and* as the server-side authentication hash. That meant the server effectively held the encryption key. HKDF splits the root into two independent 32-byte keys, so the server's `passwordHash` reveals nothing about `enc_key`.
+The client derives separate keys for encryption and retrieval. The server stores `passwordHash`, the hex-encoded authentication key. Anyone who holds that credential and the ID can request ciphertext and spend a view.
 
 ### Encryption
 
 - **Algorithm**: XChaCha20-Poly1305 (192-bit nonce, 128-bit Poly1305 tag)
 - **Nonce**: 24 random bytes per secret, stored alongside the ciphertext
-- **Header**: 16 random bytes used as Additional Authenticated Data (AAD). It's stored alongside the ciphertext and prevents cross-context ciphertext reuse.
-- **File metadata**: Encrypted separately with its *own* random nonce (`meta_nonce`) prepended to the metadata ciphertext blob. This eliminates the nonce-reuse vulnerability present in the original Go implementation, which used the same nonce for both file data and metadata under AES-GCM.
+- **Header.** The 16 random bytes are authenticated as associated data. They do not bind the secret ID, expiry or view count.
+- **File metadata.** The encrypted name and MIME type use a separate random nonce, prepended to the metadata ciphertext.
 
 ### Salt-in-Passphrase Architecture
 
-The Argon2 salt (16 random bytes) is **never stored or transmitted to the server**. Instead, it's embedded directly in the display passphrase that users share:
+The client encodes the 16-byte salt in the display passphrase.
 
 ```
 display_passphrase = URL_SAFE_BASE64(salt) [24 chars] + random_chars [32 chars]
@@ -174,7 +194,7 @@ display_passphrase = URL_SAFE_BASE64(salt) [24 chars] + random_chars [32 chars]
 
 When decrypting, the browser splits the display passphrase at character 24 to recover the salt and the actual Argon2 passphrase. No pre-flight request to the server is needed, so decryption is a single round-trip.
 
-**Security consequence**: An attacker who compromises the server's database gets `passwordHash`, `encryptedData`, `nonce`, and `header`, but not the salt. Without the salt they cannot run Argon2 at all, which makes offline brute-force attacks impossible even from a fully compromised database. The attacker also needs the user's display passphrase, which is what contains the salt.
+Protect the entire display passphrase. Both derivation inputs travel together. Share the link and passphrase separately and keep both out of logs.
 
 ### What the Server Stores
 
@@ -195,11 +215,11 @@ The secret record is raw JSON, stored as-is:
 
 Encrypted files are stored as raw ciphertext bytes in S3, GCS, or the local filesystem. Records and files written by older versions are base64 and are still read transparently.
 
-The server never stores or returns the salt, the passphrase, or any key material.
+The protocol record omits the salt, passphrase and encryption key. Treat the stored retrieval credential as sensitive.
 
 ## API Reference
 
-Text endpoints accept and return JSON. File upload is `multipart/form-data` and file download is `application/octet-stream`, so ciphertext is never base64 on the wire and `MAX_FILE_SIZE_MB` is the effective file size limit. Rate limit: 100 requests/IP. Body limit: `MAX_FILE_SIZE_MB` (default 256 MB).
+Text endpoints use JSON with base64-encoded ciphertext. File uploads use multipart form data and downloads use raw bytes. The request-body limit includes all multipart overhead. See [server validation](docs/SPEC.md#85-server-validation).
 
 ### POST /encrypt
 
@@ -235,7 +255,7 @@ Store an encrypted file secret. `Content-Type: multipart/form-data` with exactly
 | `payload` | JSON: `passwordHash`, `encryptedMetadata` (URL-safe base64, `meta_nonce \|\| encrypted JSON metadata`), `nonce`, `header`, and optionally `viewCount` and `ttl` |
 | `file` | Raw encrypted file bytes, streamed straight to storage |
 
-Missing parts, parts out of order, extra parts, an empty `file` part, or a `file` part over the size limit are all rejected with `400`. The response matches `/encrypt`.
+Malformed uploads generally return HTTP 400. The request-body limit can also return HTTP 413. Successful uploads return the same fields as `/encrypt`.
 
 ### POST /decrypt
 
@@ -272,21 +292,44 @@ Retrieve and consume an encrypted secret.
 | `X-Whisper-Header` | URL-safe base64, 16 bytes |
 | `X-Whisper-Encrypted-Metadata` | URL-safe base64, `meta_nonce \|\| encrypted metadata` |
 
-The server validates `passwordHash` with a constant-time comparison. Each successful `/decrypt` call atomically decrements the view counter, and when it reaches zero the record and any encrypted file are deleted. If `ttl` has expired the secret is also deleted and `404` is returned.
+The server compares credentials in constant time. It checks expiry and consumes a limited view before sending ciphertext. An HTTP 404 can mean an incorrect credential or a missing, expired or exhausted secret.
 
-The view is only consumed after validation passes and, for file secrets, after the file reader is open, so a storage failure returns `500` without burning a view.
+A failure to open a file reader precedes view consumption. A later failure may spend the view. The server attempts file deletion separately after the final view. [Storage cleanup](docs/SPEC.md#9-server-side-storage-model) depends on the backend.
 
 ### GET /healthz
 
 Liveness probe. Returns `200 {"status":"ok"}` without touching storage. The container `HEALTHCHECK` runs `/whisper -healthcheck`, which probes this endpoint on `$PORT` and exits non-zero when it fails.
 
-## Using the API with an SDK
+## Command-line client
 
-If you want to create and retrieve secrets programmatically, for scripting, CLI tools, or server-to-server use, the Whisper SDK handles the cryptographic details for you:
+Build the standalone Go CLI with `make client`. It uses the [Go SDK](pkg/client/README.md) and works with secrets created in the browser.
 
-- **Go SDK**: [`pkg/client`](pkg/client) in this repo is a type-safe client with full support for text and file secrets, key derivation, and encryption/decryption. There's a runnable example at [`pkg/client/examples/basic`](pkg/client/examples/basic).
+```bash
+export WHISPER_URL=https://whisper.example.com
 
-The SDK encapsulates the salt-in-passphrase architecture, key derivation, and authenticated encryption so you don't have to.
+# Enter a single line at a hidden prompt, or pipe UTF-8 text in
+./whisper-client send
+./whisper-client send --views 2 --ttl 30m < message.txt
+
+# Send a file with its name and content type encrypted
+./whisper-client send --file report.pdf
+
+# Enter the passphrase at the prompt, or supply it on stdin
+./whisper-client get https://whisper.example.com/secret/aB3dE5fG7hJ9kL2m
+./whisper-client get --output report.pdf aB3dE5fG7hJ9kL2m
+
+# Paste a combined link at a hidden prompt
+./whisper-client get -
+```
+
+- **Server** — Sends and bare IDs use `--url`, then `WHISPER_URL`, then `http://localhost:8081`. A share URL selects its own server. Check the hostname before entering a passphrase.
+- **Limits** — The CLI defaults to one view and seven days. Use `--views 1` through `10` and durations from `1s` to `720h`. The server accepts `--views 0` for unlimited views in either mode. Only advanced mode permits `--ttl 0` for no expiry.
+- **Sharing** — Send the printed URL and passphrase through separate channels. `send --json` returns `url`, `secretId` and `passphrase`. Keep this output out of logs. `send --include-passphrase` prints a single link that grants access to anyone who has it. Use `get -` to keep that link out of shell history and process arguments.
+- **Output** — `get` writes the exact decrypted bytes to stdout. For binary files use `--output PATH` before the ID or URL. It creates a private file and refuses to overwrite existing paths. A successful fetch consumes a view even if writing the output later fails.
+
+## Go SDK
+
+The [Go SDK guide](pkg/client/README.md) covers installation, a runnable text and file example, limits, error handling and offline encryption. Import `github.com/nckslvrmn/whisper/pkg/client` to use it in your application.
 
 ## Security Architecture
 
@@ -315,28 +358,33 @@ object-src  'none';
 - **X-Frame-Options**: `DENY`
 - **X-Content-Type-Options**: `nosniff`
 - **Referrer-Policy**: `strict-origin-when-cross-origin`
-- **Rate limiting**: 100 requests/IP (in-memory)
+- **Rate limiting.** Each instance allows 100 requests per second per resolved client IP with a burst of 100.
 - **Body limit**: `MAX_FILE_SIZE_MB` per request (default 256 MB)
-- **Request timeout**: 30 seconds, propagated into every storage call
+- **Request timeout.** The server sets a 30-second request context. Final file cleanup uses its own timeout.
 - **Constant-time comparison**: `passwordHash` comparison uses `crypto/subtle`
-- **SRI hashes**: All Bootstrap and Font Awesome CDN resources are pinned with `integrity=` hashes
+- **SRI hashes.** Bootstrap and Font Awesome tags in the layout have integrity attributes. Google Fonts stylesheets are external and unpinned.
 
 ### Known Limitations
 
 - The whole file is held in browser memory during encryption, so a very large file under the 256 MB default needs a couple of multiples of that in browser memory. Chunked client-side encryption would fix it and is not implemented.
-- A client that disconnects mid-download still spends its view. Opening the file reader before consuming the view covers the storage-failure case, but not a dead connection.
+- An interrupted download can spend the final view. Expiry limits access and does not guarantee immediate deletion from storage or backups.
 - Rate limiting is in-memory per instance, so it does not coordinate across replicas.
 
 ## Contributing
 
-Run the suites before opening a PR:
+Run `make check` before opening a pull request. Install the Rust components with `rustup component add rustfmt clippy` and the browser target with `rustup target add wasm32-unknown-unknown`.
 
-```bash
-CGO_ENABLED=1 go test -race ./...   # server, storage, SDK, end-to-end
-cd wasm && cargo test --lib          # Rust crypto module
-```
+| Command | What it does |
+| --- | --- |
+| `make fmt` | Formats Go and Rust sources in place. |
+| `make lint` | Runs Go vet and Clippy, including Rust test code. CI also runs golangci-lint. |
+| `make test` | Runs the Go suite with the race detector and Rust library tests in release mode. |
+| `make check` | Checks formatting without rewriting files, runs lint and tests, then compiles the WASM target. |
+| `make wasm` | Builds the browser module and generates JavaScript bindings in `web/static/`. |
 
-`crypto_vectors.json` in the repo root holds known-answer vectors shared by the Go SDK and the Rust module, so protocol drift between them fails one of the two suites. Regenerate it with `go test ./pkg/client -run TestCryptoVectors -update` when the crypto changes on purpose.
+The server selects its storage provider in [cmd/server/storage.go](cmd/server/storage.go) and passes the stores and application settings to the handlers. Provider implementations share the [storage interfaces](internal/storage/interfaces.go). The CLI in `cmd/client` uses the same [Go SDK](pkg/client/README.md) available to external applications.
+
+[Shared test vectors](docs/crypto_vectors.json) check compatibility between the Go SDK and the Rust module. Regenerate them with `go test ./pkg/client -run TestCryptoVectors -update` only for intentional protocol changes.
 
 1. Fork the repository
 2. Create your feature branch (`git checkout -b feature/amazing-feature`)
