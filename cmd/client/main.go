@@ -35,7 +35,8 @@ func main() {
 
 func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New(usage)
+		_, _ = io.WriteString(stderr, usage)
+		return errors.New("missing command")
 	}
 	if args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		_, err := io.WriteString(out, usage)
@@ -47,7 +48,8 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	case "get":
 		return runGet(ctx, args[1:], in, out, stderr)
 	default:
-		return errors.New(usage)
+		_, _ = io.WriteString(stderr, usage)
+		return fmt.Errorf("unknown command %q", args[0])
 	}
 }
 
@@ -76,9 +78,9 @@ func newClient(base string) (*client.Client, error) {
 
 func readSecret(in io.Reader, stderr io.Writer, prompt string) ([]byte, error) {
 	if f, ok := in.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
-		fmt.Fprint(stderr, prompt, ": ")
+		_, _ = fmt.Fprint(stderr, prompt, ": ")
 		b, err := term.ReadPassword(int(f.Fd()))
-		fmt.Fprintln(stderr)
+		_, _ = fmt.Fprintln(stderr)
 		return b, err
 	}
 	return io.ReadAll(in)

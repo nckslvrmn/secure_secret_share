@@ -19,7 +19,7 @@ func runGet(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 
 	output := fs.String("output", "", "write to a new file instead of stdout")
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: whisper-client get [options] <ID|URL|->\nRead the passphrase from stdin or a hidden prompt. Use - to read a combined link from stdin.")
+		_, _ = fmt.Fprintln(stderr, "Usage: whisper-client get [options] <ID|URL|->\nRead the passphrase from stdin or a hidden prompt. Use - to read a combined link from stdin.")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -78,7 +78,7 @@ func get(ctx context.Context, base, target, output string, in io.Reader, out, st
 	}
 	if pass == "" {
 		if fromInput {
-			return errors.New("expected a link containing #p=...")
+			return errors.New("expected a link containing a #p= passphrase")
 		}
 		b, err := readSecret(in, stderr, "Passphrase")
 		if err != nil {
